@@ -927,6 +927,158 @@ final class InputProcessorTests: XCTestCase {
         XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp])
     }
 
+    func testProcess_holdScrollOncePerHoldDispatchesOnceForManyScrollEvents() {
+        configureGestureBinding(
+            gestureType: .holdScrollUp,
+            action: "mouseLeftClick",
+            parameters: MouseGestureParameters(actionFiringMode: .oncePerHold)
+        )
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 11.0)), .consumed)
+        let first = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 1,
+            horizontalDelta: 0,
+            timestamp: 11.40,
+            sourceEvent: scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 11.40)
+        )
+        let second = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 2,
+            horizontalDelta: 0,
+            timestamp: 11.45,
+            sourceEvent: scrollWheelEvent(vertical: 2, horizontal: 0, timestamp: 11.45)
+        )
+
+        XCTAssertTrue(first.consumedVertical)
+        XCTAssertTrue(second.consumedVertical)
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_holdScrollOncePerHoldResetsAfterRelease() {
+        configureGestureBinding(
+            gestureType: .holdScrollUp,
+            action: "mouseLeftClick",
+            parameters: MouseGestureParameters(actionFiringMode: .oncePerHold)
+        )
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 11.0)), .consumed)
+        _ = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 1,
+            horizontalDelta: 0,
+            timestamp: 11.40,
+            sourceEvent: scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 11.40)
+        )
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .up, timestamp: 11.50)), .consumed)
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 12.0)), .consumed)
+        _ = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 1,
+            horizontalDelta: 0,
+            timestamp: 12.40,
+            sourceEvent: scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 12.40)
+        )
+
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_holdScrollRepeatByThresholdControlsDispatchSteps() {
+        configureGestureBinding(
+            gestureType: .holdScrollUp,
+            action: "mouseLeftClick",
+            parameters: MouseGestureParameters(
+                scrollRepeatThreshold: 3,
+                actionFiringMode: .repeatByThreshold
+            )
+        )
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 11.0)), .consumed)
+        let first = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 1,
+            horizontalDelta: 0,
+            timestamp: 11.40,
+            sourceEvent: scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 11.40)
+        )
+        let second = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 2,
+            horizontalDelta: 0,
+            timestamp: 11.45,
+            sourceEvent: scrollWheelEvent(vertical: 2, horizontal: 0, timestamp: 11.45)
+        )
+        let third = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 7,
+            horizontalDelta: 0,
+            timestamp: 11.50,
+            sourceEvent: scrollWheelEvent(vertical: 7, horizontal: 0, timestamp: 11.50)
+        )
+
+        XCTAssertFalse(first.consumedAny)
+        XCTAssertTrue(second.consumedVertical)
+        XCTAssertTrue(third.consumedVertical)
+        XCTAssertEqual(
+            observedEvents,
+            [.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp]
+        )
+    }
+
+    func testProcess_holdScrollAnyDirectionSharedMappingSuppressesAllDirections() {
+        let trigger = RecordedEvent(
+            type: .mouse,
+            code: 3,
+            modifiers: 0,
+            displayComponents: ["🖱4"],
+            deviceFilter: nil
+        )
+        let parameters = MouseGestureParameters(
+            scrollInterpretationMode: .anyDirection,
+            actionFiringMode: .oncePerHold,
+            mappingID: "shared-any-scroll"
+        )
+        Options.shared.buttons.binding = [
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdScrollUp, gestureParameters: parameters),
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdScrollDown, gestureParameters: parameters),
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdScrollLeft, gestureParameters: parameters),
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdScrollRight, gestureParameters: parameters),
+        ]
+        ButtonUtils.shared.invalidateCache()
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 11.0)), .consumed)
+        let horizontal = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 0,
+            horizontalDelta: 1,
+            timestamp: 11.40,
+            sourceEvent: scrollWheelEvent(vertical: 0, horizontal: 1, timestamp: 11.40)
+        )
+        let vertical = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 1,
+            horizontalDelta: 0,
+            timestamp: 11.45,
+            sourceEvent: scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 11.45)
+        )
+
+        XCTAssertTrue(horizontal.consumedHorizontal)
+        XCTAssertTrue(vertical.consumedVertical)
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
     func testProcess_holdScrollPassthroughWhenNoHoldScrollBindingExists() {
         configureGestureBinding(gestureType: .hold, action: "mouseLeftClick")
 
@@ -1046,6 +1198,60 @@ final class InputProcessorTests: XCTestCase {
         XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
         XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .up, timestamp: 17.50)), .consumed)
         XCTAssertFalse(MouseInteractionSessionController.shared.isMotionTapRunning)
+    }
+
+    func testProcess_holdDragFastPreHoldMotionContributesAfterHoldActivation() {
+        configureGestureBinding(gestureType: .holdDragRight, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 17.0)), .consumed)
+        let early = InputProcessor.shared.processDragGesture(
+            deltaX: 12.0,
+            deltaY: 0.0,
+            timestamp: 17.10,
+            sourceEvent: dragMotionEvent(deltaX: 12, deltaY: 0, timestamp: 17.10)
+        )
+        let afterHold = InputProcessor.shared.processDragGesture(
+            deltaX: 1.0,
+            deltaY: 0.0,
+            timestamp: 17.40,
+            sourceEvent: dragMotionEvent(deltaX: 1, deltaY: 0, timestamp: 17.40)
+        )
+
+        XCTAssertFalse(early.consumedMotion)
+        XCTAssertTrue(afterHold.consumedMotion)
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_holdDragUsesConfigurableSensitivity() {
+        configureGestureBinding(
+            gestureType: .holdDragRight,
+            action: "mouseLeftClick",
+            parameters: MouseGestureParameters(
+                dragDistanceThreshold: 6,
+                directionLockThreshold: 2
+            )
+        )
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 17.0)), .consumed)
+        let result = InputProcessor.shared.processDragGesture(
+            deltaX: 6.0,
+            deltaY: 3.0,
+            timestamp: 17.40,
+            sourceEvent: dragMotionEvent(deltaX: 6, deltaY: 3, timestamp: 17.40)
+        )
+
+        XCTAssertTrue(result.consumedMotion)
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
     }
 
     func testProcess_holdDragFiresOnceAndSubsequentMotionPassesThrough() {
@@ -1502,7 +1708,8 @@ final class InputProcessorTests: XCTestCase {
     private func configureGestureBinding(
         gestureType: MouseGestureType,
         action: String,
-        code: UInt16 = 3
+        code: UInt16 = 3,
+        parameters: MouseGestureParameters? = nil
     ) {
         let trigger = RecordedEvent(
             type: .mouse,
@@ -1516,7 +1723,8 @@ final class InputProcessorTests: XCTestCase {
                 triggerEvent: trigger,
                 systemShortcutName: action,
                 isEnabled: true,
-                gestureType: gestureType
+                gestureType: gestureType,
+                gestureParameters: parameters
             )
         ]
         ButtonUtils.shared.invalidateCache()

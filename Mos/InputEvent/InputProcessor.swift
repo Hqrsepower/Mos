@@ -217,6 +217,7 @@ class InputProcessor {
         let decisions = gestureRecognizer.handle(.buttonDown(
             trigger: recognizerTrigger,
             availableGestures: availableGestures,
+            configurations: gestureConfigurations(from: matchingBindings),
             timestamp: eventTimestamp(event)
         ))
         applyGestureDecisions(decisions, trigger: recognizerTrigger, event: event)
@@ -373,6 +374,15 @@ class InputProcessor {
         var thresholds = MouseGestureThresholds.default
         thresholds.doubleClickInterval = NSEvent.doubleClickInterval
         gestureRecognizer.thresholds = thresholds
+    }
+
+    private func gestureConfigurations(from bindings: [ButtonBinding]) -> [MouseGestureBindingConfiguration] {
+        return bindings.map {
+            MouseGestureBindingConfiguration(
+                gestureType: $0.effectiveGestureType,
+                parameters: $0.gestureParameters
+            )
+        }
     }
 
     private func releaseActiveBinding(for event: InputEvent) -> Bool {

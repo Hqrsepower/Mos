@@ -280,6 +280,17 @@ final class ButtonBindingTests: XCTestCase {
         XCTAssertNil(captured)
     }
 
+    func testMouseGestureCaptureRecorder_preHoldDragMovementContributesAfterThreshold() {
+        let captured = capture(mode: .holdDrag, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 1.0),
+            .pointer(deltaX: 12, deltaY: 0, timestamp: 1.10),
+            .timer(timestamp: 1.31),
+            .pointer(deltaX: 0.1, deltaY: 0, timestamp: 1.32)
+        ])
+
+        XCTAssertEqual(captured?.gestureType, .holdDragRight)
+    }
+
     func testMouseGestureCaptureRecorder_diagonalDragWaitsForDirectionLock() {
         let captured = capture(mode: .holdDrag, inputs: [
             .buttonDown(mouseEvent(phase: .down), timestamp: 1.0),
@@ -745,7 +756,17 @@ final class ButtonBindingTests: XCTestCase {
             triggerEvent: RecordedEvent(type: .mouse, code: 3, modifiers: 0, displayComponents: ["🖱4"], deviceFilter: nil),
             systemShortcutName: "missionControl",
             gestureType: .doubleClick,
-            gestureParameters: MouseGestureParameters(holdThreshold: 0.45)
+            gestureParameters: MouseGestureParameters(
+                holdThreshold: 0.45,
+                dragDistanceThreshold: 16,
+                directionLockThreshold: 8,
+                scrollActivationThreshold: 2,
+                scrollRepeatThreshold: 5,
+                scrollCooldown: 0.12,
+                scrollInterpretationMode: .anyDirection,
+                actionFiringMode: .oncePerHold,
+                mappingID: "mapping-1"
+            )
         )
         let data = try! JSONEncoder().encode(original)
         let decoded = try! JSONDecoder().decode(ButtonBinding.self, from: data)
@@ -753,6 +774,14 @@ final class ButtonBindingTests: XCTestCase {
         XCTAssertEqual(decoded.gestureType, .doubleClick)
         XCTAssertEqual(decoded.effectiveGestureType, .doubleClick)
         XCTAssertEqual(decoded.gestureParameters?.holdThreshold, 0.45)
+        XCTAssertEqual(decoded.gestureParameters?.dragDistanceThreshold, 16)
+        XCTAssertEqual(decoded.gestureParameters?.directionLockThreshold, 8)
+        XCTAssertEqual(decoded.gestureParameters?.scrollActivationThreshold, 2)
+        XCTAssertEqual(decoded.gestureParameters?.scrollRepeatThreshold, 5)
+        XCTAssertEqual(decoded.gestureParameters?.scrollCooldown, 0.12)
+        XCTAssertEqual(decoded.gestureParameters?.scrollInterpretationMode, .anyDirection)
+        XCTAssertEqual(decoded.gestureParameters?.actionFiringMode, .oncePerHold)
+        XCTAssertEqual(decoded.gestureParameters?.mappingID, "mapping-1")
     }
 
     func testEquatable_ignoresTransientCache() {
