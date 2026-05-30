@@ -390,6 +390,13 @@ final class ButtonBindingTests: XCTestCase {
         XCTAssertEqual(captured?.gestureType, .hold)
     }
 
+    func testMouseGestureCapturePopover_usesAutomaticModeOnlyForVisibleCreation() {
+        XCTAssertEqual(MouseGestureCapturePopoverController.visibleCaptureModes, [.automatic])
+        XCTAssertFalse(MouseGestureCapturePopoverController.visibleCaptureModes.contains(.holdRelease))
+        XCTAssertTrue(MouseGestureCapturePopoverController.recorderInstructionText.contains("Click"))
+        XCTAssertTrue(MouseGestureCapturePopoverController.recorderInstructionText.contains("Hold + Drag"))
+    }
+
     func testMouseGestureButtonMapping_verticalDirectionalPersistsSharedParameters() {
         let trigger = recordedMouse(code: 2)
         var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-vertical")
@@ -555,6 +562,59 @@ final class ButtonBindingTests: XCTestCase {
         XCTAssertEqual(mapping.mappingID, "mapping-existing-drag")
         XCTAssertEqual(mapping.parameters.dragInterpretationMode, .anyDirection)
         XCTAssertEqual(mapping.actions[.dragAny]?.systemShortcutName, "missionControl")
+    }
+
+    func testMouseGestureMappingPopover_visibleDragSlotsFollowMode() {
+        XCTAssertEqual(
+            MouseGestureMappingPopoverController.visibleDragSlots(for: .directional),
+            [.dragLeft, .dragRight, .dragUp, .dragDown]
+        )
+        XCTAssertEqual(
+            MouseGestureMappingPopoverController.visibleDragSlots(for: .anyDirection),
+            [.dragAny]
+        )
+    }
+
+    func testMouseGestureMappingPopover_visibleScrollSlotsFollowMode() {
+        XCTAssertEqual(
+            MouseGestureMappingPopoverController.visibleScrollSlots(for: .verticalDirectional),
+            [.scrollUp, .scrollDown]
+        )
+        XCTAssertEqual(
+            MouseGestureMappingPopoverController.visibleScrollSlots(for: .horizontalDirectional),
+            [.scrollLeft, .scrollRight]
+        )
+        XCTAssertEqual(
+            MouseGestureMappingPopoverController.visibleScrollSlots(for: .anyDirection),
+            [.scrollAny]
+        )
+    }
+
+    func testMouseGestureMappingPopover_sliderHelpTextCoversPrimaryAndAdvancedSettings() {
+        let click = MouseGestureMappingPopoverController.sliderSpec(for: .clickTime)
+        XCTAssertEqual(click.title, "Click time threshold")
+        XCTAssertTrue(click.tooltip.contains("Maximum press duration"))
+        XCTAssertEqual(click.leadingHint, "Shorter")
+        XCTAssertEqual(click.trailingHint, "Longer")
+
+        let drag = MouseGestureMappingPopoverController.sliderSpec(for: .dragDistance)
+        XCTAssertTrue(drag.tooltip.contains("Pointer distance required"))
+        XCTAssertEqual(drag.leadingHint, "More sensitive")
+        XCTAssertEqual(drag.trailingHint, "Less sensitive")
+
+        let scrollActivation = MouseGestureMappingPopoverController.sliderSpec(for: .scrollActivation)
+        XCTAssertTrue(scrollActivation.tooltip.contains("first Hold + Scroll action"))
+        XCTAssertEqual(scrollActivation.trailingHint, "More deliberate")
+
+        let scrollRepeat = MouseGestureMappingPopoverController.sliderSpec(for: .scrollRepeat)
+        XCTAssertTrue(scrollRepeat.tooltip.contains("repeating scroll action runs again"))
+        XCTAssertEqual(scrollRepeat.leadingHint, "Faster repeat")
+        XCTAssertEqual(scrollRepeat.trailingHint, "Slower repeat")
+
+        let directionLock = MouseGestureMappingPopoverController.sliderSpec(for: .directionLock)
+        XCTAssertTrue(directionLock.tooltip.contains("direction must dominate"))
+        XCTAssertEqual(directionLock.leadingHint, "Flexible")
+        XCTAssertEqual(directionLock.trailingHint, "Strict")
     }
 
     func testMouseGestureButtonMapping_editReplacesOnlyMatchingGestureMappings() {

@@ -64,11 +64,20 @@
     "Advanced…" : {
       "comment" : "Open advanced mouse gesture mapping editor"
     },
+    "Advanced" : {
+      "comment" : "Gesture mapping advanced section toggle"
+    },
+    "Additional wheel movement required before a repeating scroll action runs again. Higher values reduce repeated-action frequency." : {
+      "comment" : "Gesture mapping scroll repeat help"
+    },
     "Any" : {
       "comment" : "Any direction scroll action slot"
     },
     "Any direction" : {
       "comment" : "Gesture mapping scroll mode"
+    },
+    "Click time threshold" : {
+      "comment" : "Gesture mapping click time setting"
     },
     "appExpose" : {
       "extractionState" : "manual",
@@ -3178,6 +3187,12 @@
     "Direction lock" : {
       "comment" : "Gesture mapping direction lock setting"
     },
+    "Directional" : {
+      "comment" : "Gesture mapping drag mode"
+    },
+    "Detected: %@" : {
+      "comment" : "Mouse gesture recorder detected result"
+    },
     "Disabled" : {
       "comment" : "Hotkey disabled state",
       "extractionState" : "manual",
@@ -3363,8 +3378,17 @@
     "Drag actions" : {
       "comment" : "Gesture mapping drag actions section"
     },
+    "Drag" : {
+      "comment" : "Any direction drag action slot"
+    },
     "Drag distance" : {
       "comment" : "Gesture mapping drag distance setting"
+    },
+    "Drag distance threshold" : {
+      "comment" : "Gesture mapping drag distance setting"
+    },
+    "Drag mode" : {
+      "comment" : "Gesture mapping drag mode setting"
     },
     "Drag Down" : {
       "comment" : "Mouse gesture label component"
@@ -3749,6 +3773,9 @@
     "Faster activation ↔ Slower activation" : {
       "comment" : "Gesture mapping slider hint"
     },
+    "Faster repeat" : {
+      "comment" : "Gesture mapping slider low endpoint"
+    },
     "featureNotAvailable" : {
       "localizations" : {
         "en" : {
@@ -3862,6 +3889,12 @@
     },
     "Flexible ↔ Strict direction lock" : {
       "comment" : "Gesture mapping slider hint"
+    },
+    "Flexible" : {
+      "comment" : "Gesture mapping slider low endpoint"
+    },
+    "How strongly one direction must dominate before directional drag is recognized. Higher values reduce accidental diagonal recognition." : {
+      "comment" : "Gesture mapping direction lock help"
     },
     "forceQuit" : {
       "extractionState" : "manual",
@@ -7090,6 +7123,12 @@
     "More sensitive ↔ Less sensitive" : {
       "comment" : "Gesture mapping slider hint"
     },
+    "Longer" : {
+      "comment" : "Gesture mapping slider high endpoint"
+    },
+    "Maximum press duration that still counts as a click. Longer presses become Hold gestures." : {
+      "comment" : "Gesture mapping click threshold help"
+    },
     "mosScrollBlock" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8690,6 +8729,15 @@
     },
     "No gesture recorded" : {
       "comment" : "Mouse gesture recorder empty captured value"
+    },
+    "More deliberate" : {
+      "comment" : "Gesture mapping slider high endpoint"
+    },
+    "More sensitive" : {
+      "comment" : "Gesture mapping slider low endpoint"
+    },
+    "Less sensitive" : {
+      "comment" : "Gesture mapping slider high endpoint"
     },
     "Once per hold" : {
       "comment" : "Gesture mapping action firing mode"
@@ -11030,6 +11078,15 @@
     "Record Gesture" : {
       "comment" : "Mouse gesture capture popover title"
     },
+    "Record Action" : {
+      "comment" : "Mouse gesture capture popover title"
+    },
+    "Perform a mouse gesture:\n• Click\n• Double-click\n• Hold\n• Hold + Scroll\n• Hold + Drag" : {
+      "comment" : "Automatic mouse gesture recorder instruction"
+    },
+    "Pointer distance required before a held-button movement becomes a drag gesture. Higher values reduce accidental drag gestures." : {
+      "comment" : "Gesture mapping drag threshold help"
+    },
     "Record…" : {
       "comment" : "Button binding trigger edit button"
     },
@@ -11133,6 +11190,9 @@
     },
     "Right" : {
       "comment" : "Gesture mapping direction label"
+    },
+    "Review the detected gesture before saving." : {
+      "comment" : "Mouse gesture recorder captured status"
     },
     "Save" : {
       "comment" : "Confirm captured mouse gesture\nSave gesture mapping editor"
@@ -11419,6 +11479,9 @@
     "Scroll activation" : {
       "comment" : "Gesture mapping scroll activation setting"
     },
+    "Scroll activation threshold" : {
+      "comment" : "Gesture mapping scroll activation setting"
+    },
     "Scroll Down" : {
       "comment" : "Mouse gesture label component"
     },
@@ -11430,6 +11493,18 @@
     },
     "Scroll repeat distance" : {
       "comment" : "Gesture mapping scroll repeat setting"
+    },
+    "Scroll action repeat threshold" : {
+      "comment" : "Gesture mapping scroll repeat setting"
+    },
+    "Shorter" : {
+      "comment" : "Gesture mapping slider low endpoint"
+    },
+    "Slower repeat" : {
+      "comment" : "Gesture mapping slider high endpoint"
+    },
+    "Strict" : {
+      "comment" : "Gesture mapping slider high endpoint"
     },
     "Scroll Right" : {
       "comment" : "Mouse gesture label component"
@@ -12658,6 +12733,12 @@
     "Unbound" : {
       "comment" : "Gesture mapping unbound action"
     },
+    "Try Again" : {
+      "comment" : "Retry captured mouse gesture"
+    },
+    "Use Gesture" : {
+      "comment" : "Confirm captured mouse gesture"
+    },
     "underline" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13200,6 +13281,9 @@
     },
     "Waiting for mouse input…" : {
       "comment" : "Mouse gesture recorder armed status"
+    },
+    "Wheel movement required before the first Hold + Scroll action runs. Higher values require a more deliberate initial scroll." : {
+      "comment" : "Gesture mapping scroll activation help"
     },
     "Warning style" : {
       "comment" : "Toast debug quick test message"
