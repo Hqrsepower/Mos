@@ -171,6 +171,40 @@ final class LogiStandardMouseButtonAliasTests: XCTestCase {
         XCTAssertEqual(merged.first?.systemShortcutName, "launchpad")
     }
 
+    func testStandardAliasReplacementIsGestureAware() {
+        let nativeClick = ButtonBinding(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000011")!,
+            triggerEvent: Self.nativeBackEvent(),
+            systemShortcutName: "missionControl",
+            isEnabled: true,
+            createdAt: Date(timeIntervalSince1970: 100),
+            gestureType: .singleClick
+        )
+        let nativeHold = ButtonBinding(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000012")!,
+            triggerEvent: Self.nativeBackEvent(),
+            systemShortcutName: "appExpose",
+            isEnabled: true,
+            createdAt: Date(timeIntervalSince1970: 110),
+            gestureType: .hold
+        )
+        let logiBackHold = ButtonBinding(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000001012")!,
+            triggerEvent: Self.logiBackEvent(),
+            systemShortcutName: "launchpad",
+            isEnabled: true,
+            createdAt: Date(timeIntervalSince1970: 200),
+            gestureType: .hold
+        )
+
+        let replacement = logiBackHold.standardMouseAliasBindingIfAvailable()!
+        let merged = ButtonBindingReplacement.replacing(replacement, in: [nativeClick, nativeHold, logiBackHold])
+
+        XCTAssertEqual(Set(merged.map(\.id)), Set([nativeClick.id, logiBackHold.id]))
+        XCTAssertTrue(merged.contains(where: { $0.id == nativeClick.id && $0.effectiveGestureType == .singleClick }))
+        XCTAssertTrue(merged.contains(where: { $0.id == logiBackHold.id && $0.effectiveGestureType == .hold }))
+    }
+
     func testStandardAliasReplacementKeepsLogiActionWhenOnlyLogiIsBound() {
         let existingNative = ButtonBinding(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000004")!,

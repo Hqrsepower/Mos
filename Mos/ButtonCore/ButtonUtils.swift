@@ -47,6 +47,32 @@ enum ButtonBindingProfileResolver {
     }
 }
 
+enum ButtonBindingSaveTarget {
+    case global
+    case application(Application)
+
+    var bindings: [ButtonBinding] {
+        switch self {
+        case .global:
+            return Options.shared.buttons.binding
+        case .application(let application):
+            return application.buttons?.binding ?? []
+        }
+    }
+
+    func save(_ bindings: [ButtonBinding]) {
+        switch self {
+        case .global:
+            Options.shared.buttons.binding = bindings
+        case .application(let application):
+            let buttons = application.buttons ?? OPTIONS_BUTTONS_DEFAULT()
+            buttons.binding = bindings
+            application.buttons = buttons
+        }
+        ButtonUtils.shared.invalidateCache()
+    }
+}
+
 class ButtonUtils {
 
     // 单例

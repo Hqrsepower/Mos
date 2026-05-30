@@ -151,6 +151,67 @@ final class ButtonUtilsCacheTests: XCTestCase {
         )
     }
 
+    func testButtonBindingSaveTarget_globalSavesAndInvalidatesCache() {
+        let binding = Self.binding(code: 3, action: "missionControl")
+
+        ButtonBindingSaveTarget.global.save([binding])
+
+        XCTAssertEqual(Options.shared.buttons.binding.map(\.id), [binding.id])
+        XCTAssertEqual(ButtonUtils.shared.getButtonBindings().map(\.id), [binding.id])
+    }
+
+    func testButtonBindingSaveTarget_applicationSavesCustomBindings() {
+        let app = Application(path: "/Applications/SaveTarget.app")
+        app.inherit = false
+        let binding = Self.binding(code: 4, action: "launchpad")
+
+        ButtonBindingSaveTarget.application(app).save([binding])
+
+        XCTAssertEqual(app.buttons?.binding.map(\.id), [binding.id])
+        XCTAssertFalse(app.inherit)
+    }
+
+    func testButtonBindingSaveTarget_applicationInvalidatesCacheForCurrentScope() {
+        let app = Application(path: "/Applications/Invalidation.app")
+        app.inherit = false
+        let oldBinding = Self.binding(code: 3, action: "missionControl")
+        let newBinding = Self.binding(code: 4, action: "launchpad")
+        app.buttons = Self.buttons([oldBinding])
+        ButtonUtils.shared.setTestingTargetApplicationProvider { app }
+
+        XCTAssertEqual(ButtonUtils.shared.getButtonBindings().map(\.id), [oldBinding.id])
+
+        ButtonBindingSaveTarget.application(app).save([newBinding])
+
+        XCTAssertEqual(ButtonUtils.shared.getButtonBindings().map(\.id), [newBinding.id])
+    }
+
+    func testButtonBindingSaveTarget_applicationPreservesEmptyOverride() {
+        let app = Application(path: "/Applications/EmptySaveTarget.app")
+        app.inherit = false
+
+        ButtonBindingSaveTarget.application(app).save([])
+
+        XCTAssertNotNil(app.buttons)
+        XCTAssertEqual(app.buttons?.binding.count, 0)
+        XCTAssertFalse(app.inherit)
+    }
+
+    func testButtonBindingSaveTarget_applicationDoesNotChangeInheritedState() {
+        let app = Application(path: "/Applications/InheritedSaveTarget.app")
+        app.inherit = true
+        let binding = Self.binding(code: 4, action: "launchpad")
+
+        ButtonBindingSaveTarget.application(app).save([binding])
+
+        XCTAssertTrue(app.inherit)
+        XCTAssertEqual(app.buttons?.binding.map(\.id), [binding.id])
+        XCTAssertEqual(
+            ButtonBindingProfileResolver.resolve(globalBindings: [], application: app).scopeKey,
+            .global
+        )
+    }
+
     private static func binding(
         code: UInt16,
         action: String,

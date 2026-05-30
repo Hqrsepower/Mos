@@ -59,11 +59,330 @@ final class ButtonBindingTests: XCTestCase {
         return actionButton
     }
 
+    private func mouseEvent(
+        code: UInt16 = 2,
+        modifiers: CGEventFlags = [],
+        phase: InputPhase = .down,
+        device: InputDevice? = nil
+    ) -> InputEvent {
+        return InputEvent(
+            type: .mouse,
+            code: code,
+            modifiers: modifiers,
+            phase: phase,
+            source: .hidPP,
+            device: device
+        )
+    }
+
+    private func recordedMouse(
+        code: UInt16 = 2,
+        modifiers: UInt = 0,
+        deviceFilter: DeviceFilter? = nil
+    ) -> RecordedEvent {
+        return RecordedEvent(
+            type: .mouse,
+            code: code,
+            modifiers: modifiers,
+            displayComponents: ["Mouse \(code)"],
+            deviceFilter: deviceFilter
+        )
+    }
+
+    private func binding(
+        code: UInt16 = 2,
+        modifiers: UInt = 0,
+        gestureType: MouseGestureType? = .singleClick,
+        action: String = "missionControl",
+        deviceFilter: DeviceFilter? = nil
+    ) -> ButtonBinding {
+        return ButtonBinding(
+            triggerEvent: recordedMouse(code: code, modifiers: modifiers, deviceFilter: deviceFilter),
+            systemShortcutName: action,
+            isEnabled: true,
+            gestureType: gestureType
+        )
+    }
+
+    private func capture(
+        mode: MouseGestureCaptureMode,
+        inputs: [MouseGestureCaptureInput],
+        thresholds: MouseGestureThresholds = MouseGestureThresholds(
+            holdThreshold: 0.3,
+            dragDistanceThreshold: 10,
+            directionLockThreshold: 4,
+            scrollActivationThreshold: 1,
+            doubleClickInterval: 0.25
+        )
+    ) -> MouseGestureCapturedTrigger? {
+        let recorder = MouseGestureCaptureRecorder(mode: mode, thresholds: thresholds)
+        recorder.start()
+        var captured: MouseGestureCapturedTrigger?
+        for input in inputs {
+            captured = recorder.handle(input) ?? captured
+        }
+        return captured
+    }
+
     func testHoverIntentPopoverControllerHandlesCloseCallback() {
         let controller = HoverIntentPopoverController()
 
         XCTAssertTrue(controller is NSPopoverDelegate)
         XCTAssertTrue(controller.responds(to: #selector(NSPopoverDelegate.popoverDidClose(_:))))
+    }
+
+    func testMouseGestureCaptureRecorder_capturesSingleClickAfterDoubleClickDeadline() {
+        let down = mouseEvent(phase: .down)
+        let up = mouseEvent(phase: .up)
+
+        let captured = capture(mode: .click, inputs: [
+            .buttonDown(down, timestamp: 1.0),
+            .buttonUp(up, timestamp: 1.05),
+            .timer(timestamp: 1.31)
+        ])
+
+        XCTAssertEqual(captured?.gestureType, .singleClick)
+        XCTAssertEqual(captured?.triggerEvent.code, 2)
+    }
+
+    func testMouseGestureCaptureRecorder_capturesDoubleClickBeforeDeadline() {
+        let down = mouseEvent(phase: .down)
+        let up = mouseEvent(phase: .up)
+
+        let captured = capture(mode: .click, inputs: [
+            .buttonDown(down, timestamp: 1.0),
+            .buttonUp(up, timestamp: 1.05),
+            .buttonDown(down, timestamp: 1.16),
+            .buttonUp(up, timestamp: 1.20)
+        ])
+
+        XCTAssertEqual(captured?.gestureType, .doubleClick)
+    }
+
+    func testMouseGestureCaptureRecorder_doesNotCaptureSingleClickBeforeDeadline() {
+        let down = mouseEvent(phase: .down)
+        let up = mouseEvent(phase: .up)
+
+        let captured = capture(mode: .click, inputs: [
+            .buttonDown(down, timestamp: 1.0),
+            .buttonUp(up, timestamp: 1.05),
+            .timer(timestamp: 1.10)
+        ])
+
+        XCTAssertNil(captured)
+    }
+
+    func testMouseGestureCaptureRecorder_capturesHoldAtThreshold() {
+        let captured = capture(mode: .hold, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 2.0),
+            .timer(timestamp: 2.31)
+        ])
+
+        XCTAssertEqual(captured?.gestureType, .hold)
+    }
+
+    func testMouseGestureCaptureRecorder_holdReleaseWaitsForReleaseAfterThreshold() {
+        let recorder = MouseGestureCaptureRecorder(
+            mode: .holdRelease,
+            thresholds: MouseGestureThresholds(
+                holdThreshold: 0.3,
+                dragDistanceThreshold: 10,
+                directionLockThreshold: 4,
+                scrollActivationThreshold: 1,
+                doubleClickInterval: 0.25
+            )
+        )
+        recorder.start()
+
+        XCTAssertNil(recorder.handle(.buttonDown(mouseEvent(phase: .down), timestamp: 2.0)))
+        XCTAssertNil(recorder.handle(.timer(timestamp: 2.31)))
+        XCTAssertEqual(recorder.state, .held)
+
+        let captured = recorder.handle(.buttonUp(mouseEvent(phase: .up), timestamp: 2.35))
+        XCTAssertEqual(captured?.gestureType, .holdRelease)
+    }
+
+    func testMouseGestureCaptureRecorder_holdReleaseBeforeThresholdCancels() {
+        let recorder = MouseGestureCaptureRecorder(mode: .holdRelease)
+        recorder.start()
+
+        XCTAssertNil(recorder.handle(.buttonDown(mouseEvent(phase: .down), timestamp: 1.0)))
+        XCTAssertNil(recorder.handle(.buttonUp(mouseEvent(phase: .up), timestamp: 1.05)))
+        XCTAssertEqual(recorder.state, .cancelled)
+    }
+
+    func testMouseGestureCaptureRecorder_capturesHoldScrollDirections() {
+        let cases: [(Double, Double, MouseGestureType)] = [
+            (0, 2, .holdScrollUp),
+            (0, -2, .holdScrollDown),
+            (-2, 0, .holdScrollLeft),
+            (2, 0, .holdScrollRight),
+        ]
+
+        for (deltaX, deltaY, expected) in cases {
+            let captured = capture(mode: .holdScroll, inputs: [
+                .buttonDown(mouseEvent(phase: .down), timestamp: 1.0),
+                .timer(timestamp: 1.31),
+                .scroll(deltaX: deltaX, deltaY: deltaY, timestamp: 1.32)
+            ])
+            XCTAssertEqual(captured?.gestureType, expected)
+        }
+    }
+
+    func testMouseGestureCaptureRecorder_scrollBelowThresholdDoesNotCapture() {
+        let captured = capture(mode: .holdScroll, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 1.0),
+            .timer(timestamp: 1.31),
+            .scroll(deltaX: 0, deltaY: 0.5, timestamp: 1.32)
+        ])
+
+        XCTAssertNil(captured)
+    }
+
+    func testMouseGestureCaptureRecorder_capturesHoldDragDirections() {
+        let cases: [(Double, Double, MouseGestureType)] = [
+            (-12, 0, .holdDragLeft),
+            (12, 0, .holdDragRight),
+            (0, 12, .holdDragUp),
+            (0, -12, .holdDragDown),
+        ]
+
+        for (deltaX, deltaY, expected) in cases {
+            let captured = capture(mode: .holdDrag, inputs: [
+                .buttonDown(mouseEvent(phase: .down), timestamp: 1.0),
+                .timer(timestamp: 1.31),
+                .pointer(deltaX: deltaX, deltaY: deltaY, timestamp: 1.32)
+            ])
+            XCTAssertEqual(captured?.gestureType, expected)
+        }
+    }
+
+    func testMouseGestureCaptureRecorder_dragBelowThresholdDoesNotCapture() {
+        let captured = capture(mode: .holdDrag, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 1.0),
+            .timer(timestamp: 1.31),
+            .pointer(deltaX: 6, deltaY: 0, timestamp: 1.32)
+        ])
+
+        XCTAssertNil(captured)
+    }
+
+    func testMouseGestureCaptureRecorder_diagonalDragWaitsForDirectionLock() {
+        let captured = capture(mode: .holdDrag, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 1.0),
+            .timer(timestamp: 1.31),
+            .pointer(deltaX: 10, deltaY: 8, timestamp: 1.32)
+        ])
+
+        XCTAssertNil(captured)
+    }
+
+    func testMouseGestureCaptureRecorder_cancelStopsCapture() {
+        let recorder = MouseGestureCaptureRecorder(mode: .hold)
+        recorder.start()
+
+        XCTAssertNil(recorder.handle(.buttonDown(mouseEvent(phase: .down), timestamp: 1.0)))
+        XCTAssertNil(recorder.handle(.cancel))
+        XCTAssertEqual(recorder.state, .cancelled)
+        XCTAssertNil(recorder.handle(.timer(timestamp: 2.0)))
+    }
+
+    func testButtonBindingTriggerLabelFormatter_formatsEveryGestureType() {
+        let trigger = recordedMouse(code: 2)
+        let expected: [MouseGestureType: String] = [
+            .singleClick: "Middle Button Click",
+            .doubleClick: "Middle Button Double-Click",
+            .hold: "Middle Button Hold",
+            .holdRelease: "Middle Button Hold and Release",
+            .holdScrollUp: "Middle Button + Scroll Up",
+            .holdScrollDown: "Middle Button + Scroll Down",
+            .holdScrollLeft: "Middle Button + Scroll Left",
+            .holdScrollRight: "Middle Button + Scroll Right",
+            .holdDragLeft: "Middle Button + Drag Left",
+            .holdDragRight: "Middle Button + Drag Right",
+            .holdDragUp: "Middle Button + Drag Up",
+            .holdDragDown: "Middle Button + Drag Down",
+        ]
+
+        for gestureType in MouseGestureType.allCases {
+            XCTAssertEqual(
+                ButtonBindingTriggerLabelFormatter.label(triggerEvent: trigger, gestureType: gestureType),
+                expected[gestureType]
+            )
+        }
+    }
+
+    func testButtonBindingTriggerLabelFormatter_formatsStandardButtons() {
+        XCTAssertEqual(
+            ButtonBindingTriggerLabelFormatter.label(triggerEvent: recordedMouse(code: 3), gestureType: .doubleClick),
+            "Back Button Double-Click"
+        )
+        XCTAssertEqual(
+            ButtonBindingTriggerLabelFormatter.label(triggerEvent: recordedMouse(code: 4), gestureType: .hold),
+            "Forward Button Hold"
+        )
+        XCTAssertEqual(
+            ButtonBindingTriggerLabelFormatter.label(triggerEvent: recordedMouse(code: 9), gestureType: .holdDragLeft),
+            "Mouse Button 9 + Drag Left"
+        )
+    }
+
+    func testButtonBindingReplacement_allowsDifferentGesturesOnSameButton() {
+        let click = binding(gestureType: .singleClick, action: "missionControl")
+        let hold = binding(gestureType: .hold, action: "launchpad")
+        let replacement = ButtonBinding(
+            id: click.id,
+            triggerEvent: click.triggerEvent,
+            systemShortcutName: "appExpose",
+            isEnabled: true,
+            gestureType: .singleClick
+        )
+
+        let replaced = ButtonBindingReplacement.replacing(replacement, in: [click, hold])
+
+        XCTAssertEqual(Set(replaced.map(\.id)), Set([click.id, hold.id]))
+        XCTAssertTrue(replaced.contains(where: { $0.id == hold.id && $0.effectiveGestureType == .hold }))
+    }
+
+    func testButtonBindingReplacement_replacesIdenticalTriggerIdentity() {
+        let first = binding(gestureType: .singleClick, action: "missionControl")
+        let duplicate = binding(gestureType: .singleClick, action: "launchpad")
+        let replacement = ButtonBinding(
+            id: first.id,
+            triggerEvent: first.triggerEvent,
+            systemShortcutName: "appExpose",
+            isEnabled: true,
+            gestureType: .singleClick
+        )
+
+        let replaced = ButtonBindingReplacement.replacing(replacement, in: [first, duplicate])
+
+        XCTAssertEqual(replaced.count, 1)
+        XCTAssertEqual(replaced.first?.id, first.id)
+        XCTAssertEqual(replaced.first?.systemShortcutName, "appExpose")
+    }
+
+    func testButtonBindingTriggerIdentity_usesNormalizedModifiersAndDeviceFilter() {
+        let command = UInt(CGEventFlags.maskCommand.rawValue)
+        let irrelevant = UInt(CGEventFlags.maskSecondaryFn.rawValue)
+        let deviceA = DeviceFilter(vendorId: 1, productId: 2)
+        let deviceB = DeviceFilter(vendorId: 1, productId: 3)
+
+        let a = binding(modifiers: command | irrelevant, deviceFilter: deviceA)
+        let b = binding(modifiers: command, deviceFilter: deviceA)
+        let c = binding(modifiers: command, deviceFilter: deviceB)
+
+        XCTAssertEqual(a.triggerIdentity, b.triggerIdentity)
+        XCTAssertNotEqual(a.triggerIdentity, c.triggerIdentity)
+    }
+
+    func testButtonBindingLatencyWarning_detectsSingleAndDoubleClickOnSameTrigger() {
+        let click = binding(gestureType: .singleClick)
+        let double = binding(gestureType: .doubleClick)
+        let hold = binding(gestureType: .hold)
+
+        XCTAssertTrue(ButtonBindingLatencyWarning.hasSingleClickLatency(in: [click, double]))
+        XCTAssertFalse(ButtonBindingLatencyWarning.hasSingleClickLatency(in: [click, hold]))
     }
 
     func testHoverIntentPopoverCloseCallbackClearsStoredPopoverReference() {

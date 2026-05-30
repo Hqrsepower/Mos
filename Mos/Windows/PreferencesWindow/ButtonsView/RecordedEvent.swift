@@ -307,6 +307,10 @@ struct ButtonBinding: Codable, Equatable {
         return gestureType ?? .singleClick
     }
 
+    var triggerIdentity: ButtonBindingTriggerIdentity {
+        return ButtonBindingTriggerIdentity(binding: self)
+    }
+
     /// 是否为自定义绑定
     var isCustomBinding: Bool {
         return systemShortcutName.hasPrefix("custom::")
@@ -514,6 +518,131 @@ struct ButtonBinding: Codable, Equatable {
     }
 }
 
+struct ButtonBindingTriggerIdentity: Equatable {
+    let type: EventType
+    let code: UInt16
+    let normalizedModifiers: UInt
+    let deviceFilter: DeviceFilter?
+    let gestureType: MouseGestureType
+
+    init(binding: ButtonBinding) {
+        self.type = binding.triggerEvent.type
+        self.code = binding.triggerEvent.code
+        self.normalizedModifiers = ButtonBindingTriggerIdentity.normalizedModifiers(
+            binding.triggerEvent.modifiers
+        )
+        self.deviceFilter = binding.triggerEvent.deviceFilter
+        self.gestureType = binding.effectiveGestureType
+    }
+
+    private static func normalizedModifiers(_ modifiers: UInt) -> UInt {
+        return modifiers & UInt(KeyCode.modifiersMask)
+    }
+}
+
+struct ButtonBindingTriggerLabelFormatter {
+    static func label(for captured: MouseGestureCapturedTrigger) -> String {
+        return label(triggerEvent: captured.triggerEvent, gestureType: captured.gestureType)
+    }
+
+    static func label(for binding: ButtonBinding) -> String {
+        return label(triggerEvent: binding.triggerEvent, gestureType: binding.effectiveGestureType)
+    }
+
+    static func label(triggerEvent: RecordedEvent, gestureType: MouseGestureType) -> String {
+        let buttonName = mouseButtonName(for: triggerEvent)
+        switch gestureType {
+        case .singleClick:
+            return String(
+                format: NSLocalizedString("%@ Click", comment: "Mouse gesture trigger label"),
+                buttonName
+            )
+        case .doubleClick:
+            return String(
+                format: NSLocalizedString("%@ Double-Click", comment: "Mouse gesture trigger label"),
+                buttonName
+            )
+        case .hold:
+            return String(
+                format: NSLocalizedString("%@ Hold", comment: "Mouse gesture trigger label"),
+                buttonName
+            )
+        case .holdRelease:
+            return String(
+                format: NSLocalizedString("%@ Hold and Release", comment: "Mouse gesture trigger label"),
+                buttonName
+            )
+        case .holdScrollUp:
+            return joined(buttonName, NSLocalizedString("Scroll Up", comment: "Mouse gesture label component"))
+        case .holdScrollDown:
+            return joined(buttonName, NSLocalizedString("Scroll Down", comment: "Mouse gesture label component"))
+        case .holdScrollLeft:
+            return joined(buttonName, NSLocalizedString("Scroll Left", comment: "Mouse gesture label component"))
+        case .holdScrollRight:
+            return joined(buttonName, NSLocalizedString("Scroll Right", comment: "Mouse gesture label component"))
+        case .holdDragLeft:
+            return joined(buttonName, NSLocalizedString("Drag Left", comment: "Mouse gesture label component"))
+        case .holdDragRight:
+            return joined(buttonName, NSLocalizedString("Drag Right", comment: "Mouse gesture label component"))
+        case .holdDragUp:
+            return joined(buttonName, NSLocalizedString("Drag Up", comment: "Mouse gesture label component"))
+        case .holdDragDown:
+            return joined(buttonName, NSLocalizedString("Drag Down", comment: "Mouse gesture label component"))
+        }
+    }
+
+    private static func joined(_ buttonName: String, _ gestureName: String) -> String {
+        return String(
+            format: NSLocalizedString("%@ + %@", comment: "Mouse gesture trigger label"),
+            buttonName,
+            gestureName
+        )
+    }
+
+    private static func mouseButtonName(for triggerEvent: RecordedEvent) -> String {
+        guard triggerEvent.type == .mouse else {
+            return triggerEvent.displayComponents.joined(separator: " ")
+        }
+
+        switch triggerEvent.code {
+        case 2:
+            return NSLocalizedString("Middle Button", comment: "Mouse button label")
+        case 3:
+            return NSLocalizedString("Back Button", comment: "Mouse button label")
+        case 4:
+            return NSLocalizedString("Forward Button", comment: "Mouse button label")
+        default:
+            return String(
+                format: NSLocalizedString("Mouse Button %@", comment: "Mouse button label"),
+                "\(triggerEvent.code)"
+            )
+        }
+    }
+}
+
+enum ButtonBindingLatencyWarning {
+    static func hasSingleClickLatency(in bindings: [ButtonBinding]) -> Bool {
+        let enabledBindings = bindings.filter(\.isEnabled)
+        return enabledBindings.contains { binding in
+            binding.effectiveGestureType == .singleClick &&
+            enabledBindings.contains { other in
+                other.id != binding.id &&
+                other.effectiveGestureType == .doubleClick &&
+                samePhysicalTrigger(binding, other)
+            }
+        }
+    }
+
+    private static func samePhysicalTrigger(_ lhs: ButtonBinding, _ rhs: ButtonBinding) -> Bool {
+        let left = lhs.triggerIdentity
+        let right = rhs.triggerIdentity
+        return left.type == right.type &&
+               left.code == right.code &&
+               left.normalizedModifiers == right.normalizedModifiers &&
+               left.deviceFilter == right.deviceFilter
+    }
+}
+
 enum ButtonBindingReplacement {
     static func replacing(_ replacement: ButtonBinding, in bindings: [ButtonBinding]) -> [ButtonBinding] {
         guard bindings.contains(where: { $0.id == replacement.id }) else {
@@ -522,7 +651,7 @@ enum ButtonBindingReplacement {
 
         let mergedReplacement = replacement.mergingActionFromDuplicateIfNeeded(in: bindings)
         var result = bindings.filter { binding in
-            binding.id == replacement.id || binding.triggerEvent != replacement.triggerEvent
+            binding.id == replacement.id || binding.triggerIdentity != replacement.triggerIdentity
         }
         guard let index = result.firstIndex(where: { $0.id == replacement.id }) else {
             return bindings
@@ -541,7 +670,7 @@ private extension ButtonBinding {
         guard !hasPersistentAction else { return self }
         guard let donor = bindings.first(where: { binding in
             binding.id != id &&
-            binding.triggerEvent == triggerEvent &&
+            binding.triggerIdentity == triggerIdentity &&
             binding.hasPersistentAction
         }) else {
             return self
