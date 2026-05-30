@@ -733,6 +733,8 @@ final class MouseGestureCapturePopoverController: NSObject, NSPopoverDelegate {
 
     private func statusText(for mode: MouseGestureCaptureMode) -> String {
         switch mode {
+        case .automatic:
+            return NSLocalizedString("Waiting for mouse input…", comment: "Mouse gesture recorder armed status")
         case .click:
             return NSLocalizedString("Click the mouse button once or twice.", comment: "Mouse gesture recorder mode hint")
         case .hold:
@@ -1061,6 +1063,8 @@ final class MouseGestureMappingPopoverController: NSObject, NSPopoverDelegate {
 
     private func label(for slot: MouseGestureMappingSlot) -> String {
         switch slot {
+        case .dragAny:
+            return NSLocalizedString("Any", comment: "Any direction drag action slot")
         case .dragLeft, .scrollLeft: return NSLocalizedString("Left", comment: "Gesture mapping direction label")
         case .dragRight, .scrollRight: return NSLocalizedString("Right", comment: "Gesture mapping direction label")
         case .dragUp, .scrollUp: return NSLocalizedString("Up", comment: "Gesture mapping direction label")

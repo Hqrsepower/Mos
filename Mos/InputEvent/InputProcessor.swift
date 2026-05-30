@@ -226,21 +226,27 @@ class InputProcessor {
 
     private func processGestureUp(_ event: InputEvent, session: ActiveGestureSession) {
         let trigger = session.recognizerTrigger
-        if let holdSession = activeHoldGestureBindings.removeValue(forKey: trigger),
-           holdSession.action.executionMode == .stateful {
-            ShortcutExecutor.shared.execute(
-                action: holdSession.action,
-                phase: .up,
-                mouseSessionID: holdSession.mouseSessionID,
-                inputModifiers: event.modifiers
-            )
-        }
+        releaseActiveHoldGestureBinding(for: trigger, inputModifiers: event.modifiers)
         let decisions = gestureRecognizer.handle(.buttonUp(
             trigger: trigger,
             timestamp: eventTimestamp(event)
         ))
         applyGestureDecisions(decisions, trigger: trigger, event: session.downEvent)
+        releaseActiveHoldGestureBinding(for: trigger, inputModifiers: event.modifiers)
         recomputeActiveModifierFlags()
+    }
+
+    private func releaseActiveHoldGestureBinding(for trigger: MouseGestureTriggerKey, inputModifiers: CGEventFlags) {
+        guard let holdSession = activeHoldGestureBindings.removeValue(forKey: trigger),
+              holdSession.action.executionMode == .stateful else {
+            return
+        }
+        ShortcutExecutor.shared.execute(
+            action: holdSession.action,
+            phase: .up,
+            mouseSessionID: holdSession.mouseSessionID,
+            inputModifiers: inputModifiers
+        )
     }
 
     private func applyGestureDecisions(

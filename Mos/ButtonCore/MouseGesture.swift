@@ -58,6 +58,11 @@ enum MouseGestureScrollInterpretationMode: String, Codable, Equatable {
     case anyDirection
 }
 
+enum MouseGestureDragInterpretationMode: String, Codable, Equatable {
+    case directional
+    case anyDirection
+}
+
 enum MouseGestureActionFiringMode: String, Codable, Equatable {
     case oncePerHold
     case repeatByThreshold
@@ -65,33 +70,39 @@ enum MouseGestureActionFiringMode: String, Codable, Equatable {
 
 struct MouseGestureParameters: Codable, Equatable {
     var holdThreshold: TimeInterval?
+    var clickTimeThreshold: TimeInterval?
     var dragDistanceThreshold: Double?
     var directionLockThreshold: Double?
     var scrollActivationThreshold: Double?
     var scrollRepeatThreshold: Double?
     var scrollCooldown: TimeInterval?
     var scrollInterpretationMode: MouseGestureScrollInterpretationMode?
+    var dragInterpretationMode: MouseGestureDragInterpretationMode?
     var actionFiringMode: MouseGestureActionFiringMode?
     var mappingID: String?
 
     init(
         holdThreshold: TimeInterval? = nil,
+        clickTimeThreshold: TimeInterval? = nil,
         dragDistanceThreshold: Double? = nil,
         directionLockThreshold: Double? = nil,
         scrollActivationThreshold: Double? = nil,
         scrollRepeatThreshold: Double? = nil,
         scrollCooldown: TimeInterval? = nil,
         scrollInterpretationMode: MouseGestureScrollInterpretationMode? = nil,
+        dragInterpretationMode: MouseGestureDragInterpretationMode? = nil,
         actionFiringMode: MouseGestureActionFiringMode? = nil,
         mappingID: String? = nil
     ) {
         self.holdThreshold = holdThreshold
+        self.clickTimeThreshold = clickTimeThreshold
         self.dragDistanceThreshold = dragDistanceThreshold
         self.directionLockThreshold = directionLockThreshold
         self.scrollActivationThreshold = scrollActivationThreshold
         self.scrollRepeatThreshold = scrollRepeatThreshold
         self.scrollCooldown = scrollCooldown
         self.scrollInterpretationMode = scrollInterpretationMode
+        self.dragInterpretationMode = dragInterpretationMode
         self.actionFiringMode = actionFiringMode
         self.mappingID = mappingID
     }
@@ -99,13 +110,31 @@ struct MouseGestureParameters: Codable, Equatable {
 
 struct MouseGestureThresholds: Equatable {
     var holdThreshold: TimeInterval
+    var clickTimeThreshold: TimeInterval
     var dragDistanceThreshold: Double
     var directionLockThreshold: Double
     var scrollActivationThreshold: Double
     var doubleClickInterval: TimeInterval
 
+    init(
+        holdThreshold: TimeInterval,
+        clickTimeThreshold: TimeInterval? = nil,
+        dragDistanceThreshold: Double,
+        directionLockThreshold: Double,
+        scrollActivationThreshold: Double,
+        doubleClickInterval: TimeInterval
+    ) {
+        self.holdThreshold = holdThreshold
+        self.clickTimeThreshold = clickTimeThreshold ?? holdThreshold
+        self.dragDistanceThreshold = dragDistanceThreshold
+        self.directionLockThreshold = directionLockThreshold
+        self.scrollActivationThreshold = scrollActivationThreshold
+        self.doubleClickInterval = doubleClickInterval
+    }
+
     static let `default` = MouseGestureThresholds(
         holdThreshold: 0.35,
+        clickTimeThreshold: 0.25,
         dragDistanceThreshold: 12.0,
         directionLockThreshold: 6.0,
         scrollActivationThreshold: 1.0,
@@ -123,6 +152,7 @@ enum MouseGestureMappingSlot: String, CaseIterable, Equatable {
     case dragRight
     case dragUp
     case dragDown
+    case dragAny
     case scrollUp
     case scrollDown
     case scrollLeft
@@ -135,6 +165,7 @@ enum MouseGestureMappingSlot: String, CaseIterable, Equatable {
         case .dragRight: return .holdDragRight
         case .dragUp: return .holdDragUp
         case .dragDown: return .holdDragDown
+        case .dragAny: return .holdDragRight
         case .scrollUp, .scrollAny: return .holdScrollUp
         case .scrollDown: return .holdScrollDown
         case .scrollLeft: return .holdScrollLeft
@@ -158,7 +189,7 @@ enum MouseGestureMappingSlot: String, CaseIterable, Equatable {
 
     var isDrag: Bool {
         switch self {
-        case .dragLeft, .dragRight, .dragUp, .dragDown:
+        case .dragLeft, .dragRight, .dragUp, .dragDown, .dragAny:
             return true
         default:
             return false
@@ -191,12 +222,14 @@ struct MouseGestureButtonMapping: Equatable {
     static func defaultParameters(mappingID: String = UUID().uuidString) -> MouseGestureParameters {
         MouseGestureParameters(
             holdThreshold: MouseGestureThresholds.default.holdThreshold,
+            clickTimeThreshold: MouseGestureThresholds.default.clickTimeThreshold,
             dragDistanceThreshold: MouseGestureThresholds.default.dragDistanceThreshold,
             directionLockThreshold: MouseGestureThresholds.default.directionLockThreshold,
             scrollActivationThreshold: MouseGestureThresholds.default.scrollActivationThreshold,
             scrollRepeatThreshold: 3.0,
             scrollCooldown: nil,
             scrollInterpretationMode: .verticalDirectional,
+            dragInterpretationMode: .directional,
             actionFiringMode: .oncePerHold,
             mappingID: mappingID
         )
@@ -236,6 +269,10 @@ struct MouseGestureButtonMapping: Equatable {
                binding.gestureParameters?.scrollInterpretationMode == .anyDirection {
                 actions[.scrollAny] = action
             }
+            if slot.isDrag,
+               binding.gestureParameters?.dragInterpretationMode == .anyDirection {
+                actions[.dragAny] = action
+            }
         }
 
         return MouseGestureButtonMapping(
@@ -263,6 +300,10 @@ struct MouseGestureButtonMapping: Equatable {
                 for gestureType in [MouseGestureType.holdScrollUp, .holdScrollDown, .holdScrollLeft, .holdScrollRight] {
                     result.append(binding(gestureType: gestureType, action: action, createdAt: createdAt))
                 }
+            } else if slot == .dragAny {
+                for gestureType in [MouseGestureType.holdDragLeft, .holdDragRight, .holdDragUp, .holdDragDown] {
+                    result.append(binding(gestureType: gestureType, action: action, createdAt: createdAt))
+                }
             } else {
                 result.append(binding(gestureType: slot.gestureType, action: action, createdAt: createdAt))
             }
@@ -271,7 +312,14 @@ struct MouseGestureButtonMapping: Equatable {
     }
 
     private func shouldPersist(slot: MouseGestureMappingSlot) -> Bool {
-        guard !slot.isDrag else { return true }
+        if slot.isDrag {
+            switch parameters.dragInterpretationMode ?? .directional {
+            case .directional:
+                return slot == .dragLeft || slot == .dragRight || slot == .dragUp || slot == .dragDown
+            case .anyDirection:
+                return slot == .dragAny
+            }
+        }
         switch parameters.scrollInterpretationMode ?? .verticalDirectional {
         case .verticalDirectional:
             return slot == .scrollUp || slot == .scrollDown
@@ -367,6 +415,9 @@ struct MouseGestureCapturedTrigger: Equatable {
 }
 
 enum MouseGestureCaptureMode: Equatable {
+    /// Infers click, double-click, hold, hold + scroll, or hold + drag without
+    /// exposing hold-and-release as a new capture path.
+    case automatic
     /// Captures a single click after the double-click interval, or a double-click
     /// immediately after the second release.
     case click
@@ -406,22 +457,27 @@ final class MouseGestureCaptureRecorder {
         var clickCount: Int
         var dragDeltaX: Double
         var dragDeltaY: Double
+        var scrollDeltaX: Double
+        var scrollDeltaY: Double
     }
 
     private let mode: MouseGestureCaptureMode
     private let thresholds: MouseGestureThresholds
     private let gestureParameters: MouseGestureParameters?
+    private let capturesDoubleClick: Bool
     private var session: ButtonSession?
     private(set) var state: MouseGestureCaptureState = .idle
 
     init(
         mode: MouseGestureCaptureMode,
         thresholds: MouseGestureThresholds = .default,
-        gestureParameters: MouseGestureParameters? = nil
+        gestureParameters: MouseGestureParameters? = nil,
+        capturesDoubleClick: Bool = true
     ) {
         self.mode = mode
         self.thresholds = thresholds
         self.gestureParameters = gestureParameters
+        self.capturesDoubleClick = capturesDoubleClick
     }
 
     func start() {
@@ -429,9 +485,27 @@ final class MouseGestureCaptureRecorder {
         state = .armed
     }
 
+    func arm() {
+        start()
+    }
+
+    func retry() {
+        start()
+    }
+
     func reset() {
         session = nil
         state = .idle
+    }
+
+    func cancel() {
+        session = nil
+        state = .cancelled
+    }
+
+    func confirmCapturedTrigger() -> MouseGestureCapturedTrigger? {
+        guard case .captured(let captured) = state else { return nil }
+        return captured
     }
 
     @discardableResult
@@ -448,8 +522,7 @@ final class MouseGestureCaptureRecorder {
         case .scroll(let deltaX, let deltaY, let timestamp):
             return handleScroll(deltaX: deltaX, deltaY: deltaY, timestamp: timestamp)
         case .cancel:
-            session = nil
-            state = .cancelled
+            cancel()
             return nil
         }
     }
@@ -469,7 +542,9 @@ final class MouseGestureCaptureRecorder {
             downTime: timestamp,
             clickCount: isSecondClick ? 2 : 1,
             dragDeltaX: 0,
-            dragDeltaY: 0
+            dragDeltaY: 0,
+            scrollDeltaX: 0,
+            scrollDeltaY: 0
         )
         state = .buttonDown
         return nil
@@ -482,6 +557,26 @@ final class MouseGestureCaptureRecorder {
         }
 
         switch mode {
+        case .automatic:
+            if let direction = resolvedDragDirection(
+                deltaX: current.dragDeltaX,
+                deltaY: current.dragDeltaY
+            ) {
+                return capture(direction.gestureType, event: current.event)
+            }
+            if timestamp - current.downTime <= clickTimeThreshold {
+                if current.clickCount >= 2, capturesDoubleClick {
+                    return capture(.doubleClick, event: current.event)
+                }
+                if capturesDoubleClick {
+                    let deadline = timestamp + thresholds.doubleClickInterval
+                    state = .pendingSingleClick(deadline: deadline)
+                    return nil
+                }
+                return capture(.singleClick, event: current.event)
+            }
+            return capture(.hold, event: current.event)
+
         case .click:
             if current.clickCount >= 2 {
                 return capture(.doubleClick, event: current.event)
@@ -514,6 +609,13 @@ final class MouseGestureCaptureRecorder {
         guard let current = session else { return nil }
 
         switch mode {
+        case .automatic:
+            guard case .pendingSingleClick(let deadline) = state,
+                  timestamp >= deadline else {
+                return nil
+            }
+            return capture(.singleClick, event: current.event)
+
         case .click:
             guard case .pendingSingleClick(let deadline) = state,
                   timestamp >= deadline else {
@@ -537,7 +639,7 @@ final class MouseGestureCaptureRecorder {
         deltaY: Double,
         timestamp: TimeInterval
     ) -> MouseGestureCapturedTrigger? {
-        guard mode == .holdDrag,
+        guard (mode == .holdDrag || mode == .automatic),
               var current = session else {
             return nil
         }
@@ -545,6 +647,9 @@ final class MouseGestureCaptureRecorder {
         current.dragDeltaX += deltaX
         current.dragDeltaY += deltaY
         session = current
+        guard mode == .holdDrag else {
+            return nil
+        }
         guard timestamp >= current.downTime + thresholds.holdThreshold else {
             return nil
         }
@@ -562,10 +667,16 @@ final class MouseGestureCaptureRecorder {
         deltaY: Double,
         timestamp: TimeInterval
     ) -> MouseGestureCapturedTrigger? {
-        guard mode == .holdScroll,
-              let current = session,
-              timestamp >= current.downTime + thresholds.holdThreshold,
-              let direction = resolvedScrollDirection(deltaX: deltaX, deltaY: deltaY) else {
+        guard (mode == .holdScroll || mode == .automatic),
+              var current = session else {
+            return nil
+        }
+        current.scrollDeltaX += deltaX
+        current.scrollDeltaY += deltaY
+        session = current
+        let requiresHoldThreshold = mode == .holdScroll
+        guard (!requiresHoldThreshold || timestamp >= current.downTime + thresholds.holdThreshold),
+              let direction = resolvedScrollDirection(deltaX: current.scrollDeltaX, deltaY: current.scrollDeltaY) else {
             return nil
         }
         return capture(direction.gestureType, event: current.event)
@@ -591,7 +702,7 @@ final class MouseGestureCaptureRecorder {
     }
 
     private func isPendingMatchingClick(_ event: InputEvent) -> Bool {
-        guard mode == .click,
+        guard (mode == .click || mode == .automatic),
               case .pendingSingleClick = state,
               let current = session else {
             return false
@@ -616,8 +727,12 @@ final class MouseGestureCaptureRecorder {
         let absY = abs(deltaY)
         let dominantDistance = max(absX, absY)
 
-        guard dominantDistance >= thresholds.dragDistanceThreshold,
-              abs(absX - absY) >= thresholds.directionLockThreshold else {
+        guard dominantDistance >= thresholds.dragDistanceThreshold else {
+            return nil
+        }
+
+        if gestureParameters?.dragInterpretationMode != .anyDirection,
+           abs(absX - absY) < thresholds.directionLockThreshold {
             return nil
         }
 
@@ -625,6 +740,10 @@ final class MouseGestureCaptureRecorder {
             return deltaX < 0 ? .left : .right
         }
         return deltaY < 0 ? .down : .up
+    }
+
+    private var clickTimeThreshold: TimeInterval {
+        gestureParameters?.clickTimeThreshold ?? thresholds.clickTimeThreshold
     }
 }
 
@@ -724,7 +843,8 @@ final class MouseGestureRecognizer {
         )
         sessions[trigger] = newSession
 
-        if availableGestures.contains(.hold) || availableGestures.contains(.holdRelease) {
+        if (availableGestures.contains(.hold) && !usesReleaseTimeResolution(newSession)) ||
+            availableGestures.contains(.holdRelease) {
             decisions.append(.scheduleTimer(timestamp + holdThreshold(for: newSession)))
         }
         return decisions
@@ -749,12 +869,31 @@ final class MouseGestureRecognizer {
             return [.consume, .cancelTimer]
         }
 
+        if usesReleaseTimeResolution(session),
+           let configuration = resolvedDragConfiguration(
+            session: session,
+            deltaX: session.dragDeltaX,
+            deltaY: session.dragDeltaY
+           ) {
+            sessions.removeValue(forKey: trigger)
+            return [.consume, .cancelTimer, .fire(configuration.gestureType)]
+        }
+
         if session.clickCount >= 2 && session.availableGestures.contains(.doubleClick) {
             sessions.removeValue(forKey: trigger)
             return [.consume, .cancelTimer, .fire(.doubleClick)]
         }
 
-        guard session.availableGestures.contains(.singleClick) else {
+        let withinClickThreshold = timestamp - session.downTime <= clickTimeThreshold(for: session)
+        if !withinClickThreshold,
+           usesReleaseTimeResolution(session),
+           session.availableGestures.contains(.hold) {
+            sessions.removeValue(forKey: trigger)
+            return [.consume, .cancelTimer, .fire(.hold)]
+        }
+
+        guard session.availableGestures.contains(.singleClick),
+              withinClickThreshold || !usesReleaseTimeResolution(session) else {
             sessions.removeValue(forKey: trigger)
             return [.consume, .cancelTimer]
         }
@@ -785,6 +924,7 @@ final class MouseGestureRecognizer {
 
         guard session.isDown,
               !session.holdFired,
+              !usesReleaseTimeResolution(session),
               timestamp >= session.downTime + holdThreshold(for: session),
               session.availableGestures.contains(.hold) || session.availableGestures.contains(.holdRelease) else {
             return []
@@ -805,7 +945,11 @@ final class MouseGestureRecognizer {
         timestamp: TimeInterval
     ) -> [MouseGestureRecognizerDecision] {
         guard var session = sessions[trigger],
-              session.isDown,
+              session.isDown else {
+            return []
+        }
+
+        guard usesReleaseTimeResolution(session) ||
               timestamp >= session.downTime + holdThreshold(for: session) else {
             return []
         }
@@ -828,13 +972,18 @@ final class MouseGestureRecognizer {
     ) -> [MouseGestureRecognizerDecision] {
         guard var session = sessions[trigger],
               session.isDown,
-              !session.dragFired else {
+              !session.dragFired,
+              !session.holdFired else {
             return []
         }
 
         session.dragDeltaX += deltaX
         session.dragDeltaY += deltaY
         sessions[trigger] = session
+
+        guard !usesReleaseTimeResolution(session) else {
+            return []
+        }
 
         guard timestamp >= session.downTime + holdThreshold(for: session),
               let configuration = resolvedDragConfiguration(
@@ -865,27 +1014,41 @@ final class MouseGestureRecognizer {
         for configuration in candidates {
             let magnitude = abs(delta)
             let activationThreshold = scrollActivationThreshold(for: configuration)
-            guard magnitude >= activationThreshold else {
-                continue
+            let key = scrollDispatchKey(for: configuration)
+            let activationMagnitude: Double
+            if usesReleaseTimeResolution(session) {
+                activationMagnitude = (session.scrollAccumulators[key] ?? 0.0) + magnitude
+            } else {
+                activationMagnitude = magnitude
             }
 
-            let key = scrollDispatchKey(for: configuration)
             switch configuration.parameters?.actionFiringMode {
             case .oncePerHold:
                 if session.firedScrollMappings.contains(key) {
                     return [.consume]
                 }
+                guard activationMagnitude >= activationThreshold else {
+                    if usesReleaseTimeResolution(session) {
+                        session.scrollAccumulators[key] = activationMagnitude
+                    }
+                    continue
+                }
                 session.firedScrollMappings.insert(key)
+                session.scrollAccumulators[key] = 0
                 session.holdFired = true
                 return [.consume, .fire(configuration.gestureType)]
 
             case .repeatByThreshold:
+                let accumulated = (session.scrollAccumulators[key] ?? 0.0) + magnitude
+                guard accumulated >= activationThreshold else {
+                    session.scrollAccumulators[key] = accumulated
+                    continue
+                }
                 if let cooldownDeadline = session.scrollCooldownDeadlines[key],
                    timestamp < cooldownDeadline {
                     return [.consume]
                 }
                 let repeatThreshold = scrollRepeatThreshold(for: configuration)
-                let accumulated = (session.scrollAccumulators[key] ?? 0.0) + magnitude
                 let steps = min(Int(accumulated / repeatThreshold), 8)
                 session.scrollAccumulators[key] = accumulated - (Double(steps) * repeatThreshold)
                 guard steps > 0 else {
@@ -898,6 +1061,13 @@ final class MouseGestureRecognizer {
                 return [.consume] + Array(repeating: .fire(configuration.gestureType), count: steps)
 
             case nil:
+                guard activationMagnitude >= activationThreshold else {
+                    if usesReleaseTimeResolution(session) {
+                        session.scrollAccumulators[key] = activationMagnitude
+                    }
+                    continue
+                }
+                session.scrollAccumulators[key] = 0
                 session.holdFired = true
                 return [.consume, .fire(configuration.gestureType)]
             }
@@ -966,6 +1136,18 @@ final class MouseGestureRecognizer {
         deltaX: Double,
         deltaY: Double
     ) -> MouseGestureBindingConfiguration? {
+        let dragConfigurations = session.configurations.filter { configuration in
+            isDragGesture(configuration.gestureType) &&
+                session.availableGestures.contains(configuration.gestureType)
+        }
+
+        if let anyDirection = dragConfigurations.first(where: { configuration in
+            configuration.parameters?.dragInterpretationMode == .anyDirection &&
+                dragDistanceMet(deltaX: deltaX, deltaY: deltaY, parameters: configuration.parameters)
+        }) {
+            return anyDirection
+        }
+
         for configuration in session.configurations where isDragGesture(configuration.gestureType) {
             guard session.availableGestures.contains(configuration.gestureType),
                   resolvedDragDirection(
@@ -994,12 +1176,34 @@ final class MouseGestureRecognizer {
         return configured.min() ?? thresholds.holdThreshold
     }
 
+    private func clickTimeThreshold(for session: Session) -> TimeInterval {
+        let configured = session.configurations.compactMap(\.parameters?.clickTimeThreshold).filter { $0 >= 0 }
+        return configured.min() ?? thresholds.clickTimeThreshold
+    }
+
+    private func usesReleaseTimeResolution(_ session: Session) -> Bool {
+        session.configurations.contains { configuration in
+            configuration.parameters?.clickTimeThreshold != nil ||
+                configuration.parameters?.dragInterpretationMode != nil
+        }
+    }
+
     private func scrollActivationThreshold(for configuration: MouseGestureBindingConfiguration) -> Double {
         max(configuration.parameters?.scrollActivationThreshold ?? thresholds.scrollActivationThreshold, 0.0)
     }
 
     private func scrollRepeatThreshold(for configuration: MouseGestureBindingConfiguration) -> Double {
         max(configuration.parameters?.scrollRepeatThreshold ?? scrollActivationThreshold(for: configuration), 0.0001)
+    }
+
+    private func dragDistanceMet(
+        deltaX: Double,
+        deltaY: Double,
+        parameters: MouseGestureParameters?
+    ) -> Bool {
+        let dominantDistance = max(abs(deltaX), abs(deltaY))
+        let dragDistanceThreshold = parameters?.dragDistanceThreshold ?? thresholds.dragDistanceThreshold
+        return dominantDistance >= dragDistanceThreshold
     }
 
     private func resolvedDragDirection(
@@ -1013,8 +1217,12 @@ final class MouseGestureRecognizer {
         let dragDistanceThreshold = parameters?.dragDistanceThreshold ?? thresholds.dragDistanceThreshold
         let directionLockThreshold = parameters?.directionLockThreshold ?? thresholds.directionLockThreshold
 
-        guard dominantDistance >= dragDistanceThreshold,
-              abs(absX - absY) >= directionLockThreshold else {
+        guard dominantDistance >= dragDistanceThreshold else {
+            return nil
+        }
+
+        if parameters?.dragInterpretationMode != .anyDirection,
+           abs(absX - absY) < directionLockThreshold {
             return nil
         }
 

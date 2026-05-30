@@ -460,6 +460,170 @@ final class MouseGestureRecognizerTests: XCTestCase {
         )
     }
 
+    func testReleaseTimeHoldDragFiresOnButtonUpWithoutPostThresholdMotion() {
+        let recognizer = recognizer()
+        let parameters = MouseGestureParameters(
+            clickTimeThreshold: 0.25,
+            dragDistanceThreshold: 12,
+            directionLockThreshold: 6,
+            dragInterpretationMode: .directional
+        )
+
+        _ = recognizer.handle(buttonDown(
+            availableGestures: [.hold, .holdDragRight],
+            configurations: [
+                configuration(.hold, parameters: parameters),
+                configuration(.holdDragRight, parameters: parameters)
+            ],
+            timestamp: 10.0
+        ))
+        XCTAssertEqual(
+            recognizer.handle(.drag(
+                trigger: trigger,
+                deltaX: 12.0,
+                deltaY: 0.0,
+                timestamp: 10.10
+            )),
+            []
+        )
+        XCTAssertEqual(
+            recognizer.handle(.buttonUp(trigger: trigger, timestamp: 10.15)),
+            [.consume, .cancelTimer, .fire(.holdDragRight)]
+        )
+    }
+
+    func testReleaseTimeHoldFallbackDoesNotPreemptDragOrScroll() {
+        let recognizer = recognizer()
+        let parameters = MouseGestureParameters(
+            clickTimeThreshold: 0.20,
+            dragDistanceThreshold: 12,
+            dragInterpretationMode: .directional
+        )
+
+        XCTAssertEqual(
+            recognizer.handle(buttonDown(
+                availableGestures: [.hold, .holdDragRight, .holdScrollUp],
+                configurations: [
+                    configuration(.hold, parameters: parameters),
+                    configuration(.holdDragRight, parameters: parameters),
+                    configuration(.holdScrollUp, parameters: parameters)
+                ],
+                timestamp: 12.0
+            )),
+            [.consume]
+        )
+        XCTAssertEqual(recognizer.handle(.timer(trigger: trigger, timestamp: 12.35)), [])
+        XCTAssertEqual(
+            recognizer.handle(.buttonUp(trigger: trigger, timestamp: 12.50)),
+            [.consume, .cancelTimer, .fire(.hold)]
+        )
+    }
+
+    func testReleaseTimeScrollTakesPrecedenceOverDragAndHold() {
+        let recognizer = recognizer()
+        let parameters = MouseGestureParameters(
+            clickTimeThreshold: 0.20,
+            dragDistanceThreshold: 12,
+            scrollActivationThreshold: 1,
+            dragInterpretationMode: .directional,
+            actionFiringMode: .oncePerHold
+        )
+
+        _ = recognizer.handle(buttonDown(
+            availableGestures: [.hold, .holdDragRight, .holdScrollUp],
+            configurations: [
+                configuration(.hold, parameters: parameters),
+                configuration(.holdDragRight, parameters: parameters),
+                configuration(.holdScrollUp, parameters: parameters)
+            ],
+            timestamp: 13.0
+        ))
+        XCTAssertEqual(
+            recognizer.handle(.scroll(trigger: trigger, direction: .up, delta: 1, timestamp: 13.05)),
+            [.consume, .fire(.holdScrollUp)]
+        )
+        XCTAssertEqual(
+            recognizer.handle(.drag(trigger: trigger, deltaX: 20, deltaY: 0, timestamp: 13.10)),
+            []
+        )
+        XCTAssertEqual(
+            recognizer.handle(.buttonUp(trigger: trigger, timestamp: 13.20)),
+            [.consume, .cancelTimer]
+        )
+    }
+
+    func testReleaseTimeClickThresholdControlsClickVersusHold() {
+        let recognizer = recognizer()
+        let parameters = MouseGestureParameters(clickTimeThreshold: 0.20, dragInterpretationMode: .directional)
+
+        _ = recognizer.handle(buttonDown(
+            availableGestures: [.singleClick, .hold],
+            configurations: [
+                configuration(.singleClick, parameters: parameters),
+                configuration(.hold, parameters: parameters)
+            ],
+            timestamp: 14.0
+        ))
+        XCTAssertEqual(
+            recognizer.handle(.buttonUp(trigger: trigger, timestamp: 14.19)),
+            [.consume, .cancelTimer, .fire(.singleClick)]
+        )
+
+        _ = recognizer.handle(buttonDown(
+            availableGestures: [.singleClick, .hold],
+            configurations: [
+                configuration(.singleClick, parameters: parameters),
+                configuration(.hold, parameters: parameters)
+            ],
+            timestamp: 15.0
+        ))
+        XCTAssertEqual(
+            recognizer.handle(.buttonUp(trigger: trigger, timestamp: 15.25)),
+            [.consume, .cancelTimer, .fire(.hold)]
+        )
+    }
+
+    func testReleaseTimeDoubleClickStillDelaysOnlyWhenDoubleClickBindingExists() {
+        let recognizer = recognizer()
+        let parameters = MouseGestureParameters(clickTimeThreshold: 0.25, dragInterpretationMode: .directional)
+
+        _ = recognizer.handle(buttonDown(
+            availableGestures: [.singleClick, .doubleClick],
+            configurations: [
+                configuration(.singleClick, parameters: parameters),
+                configuration(.doubleClick, parameters: parameters)
+            ],
+            timestamp: 16.0
+        ))
+        XCTAssertEqual(
+            recognizer.handle(.buttonUp(trigger: trigger, timestamp: 16.05)),
+            [.consume, .cancelTimer, .scheduleTimer(16.35)]
+        )
+    }
+
+    func testAnyDirectionHoldDragFiresWithoutDirectionDominance() {
+        let recognizer = recognizer()
+        let parameters = MouseGestureParameters(
+            clickTimeThreshold: 0.25,
+            dragDistanceThreshold: 12,
+            directionLockThreshold: 20,
+            dragInterpretationMode: .anyDirection,
+            mappingID: "any-drag"
+        )
+
+        _ = recognizer.handle(buttonDown(
+            availableGestures: [.holdDragRight],
+            configurations: [configuration(.holdDragRight, parameters: parameters)],
+            timestamp: 17.0
+        ))
+        _ = recognizer.handle(.drag(trigger: trigger, deltaX: 12, deltaY: 12, timestamp: 17.05))
+
+        XCTAssertEqual(
+            recognizer.handle(.buttonUp(trigger: trigger, timestamp: 17.10)),
+            [.consume, .cancelTimer, .fire(.holdDragRight)]
+        )
+    }
+
     func testHoldDragUsesConfigurableDistanceThreshold() {
         let recognizer = recognizer()
         let parameters = MouseGestureParameters(dragDistanceThreshold: 6.0)

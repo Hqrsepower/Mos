@@ -1227,6 +1227,132 @@ final class InputProcessorTests: XCTestCase {
         XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
     }
 
+    func testProcess_releaseTimeHoldDragFiresOnButtonUpWithoutPostThresholdMotion() {
+        let parameters = MouseGestureParameters(
+            clickTimeThreshold: 0.25,
+            dragDistanceThreshold: 12,
+            directionLockThreshold: 6,
+            dragInterpretationMode: .directional
+        )
+        let trigger = RecordedEvent(type: .mouse, code: 3, modifiers: 0, displayComponents: ["🖱4"], deviceFilter: nil)
+        Options.shared.buttons.binding = [
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .hold, gestureParameters: parameters),
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdDragRight, gestureParameters: parameters),
+        ]
+        ButtonUtils.shared.invalidateCache()
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 17.0)), .consumed)
+        let early = InputProcessor.shared.processDragGesture(
+            deltaX: 12.0,
+            deltaY: 0.0,
+            timestamp: 17.10,
+            sourceEvent: dragMotionEvent(deltaX: 12, deltaY: 0, timestamp: 17.10)
+        )
+        XCTAssertFalse(early.consumedMotion)
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .up, timestamp: 17.15)), .consumed)
+
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_releaseTimeHoldFallbackFiresOnReleaseWhenNoDragOrScrollWins() {
+        configureGestureBinding(
+            gestureType: .hold,
+            action: "mouseLeftClick",
+            parameters: MouseGestureParameters(clickTimeThreshold: 0.20, dragInterpretationMode: .directional)
+        )
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 23.0)), .consumed)
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .up, timestamp: 23.30)), .consumed)
+
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_anyDirectionHoldDragFiresOnceOnRelease() {
+        let trigger = RecordedEvent(type: .mouse, code: 3, modifiers: 0, displayComponents: ["🖱4"], deviceFilter: nil)
+        let parameters = MouseGestureParameters(
+            clickTimeThreshold: 0.25,
+            dragDistanceThreshold: 12,
+            directionLockThreshold: 30,
+            dragInterpretationMode: .anyDirection,
+            mappingID: "any-drag"
+        )
+        Options.shared.buttons.binding = [
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdDragLeft, gestureParameters: parameters),
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdDragRight, gestureParameters: parameters),
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdDragUp, gestureParameters: parameters),
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdDragDown, gestureParameters: parameters),
+        ]
+        ButtonUtils.shared.invalidateCache()
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 24.0)), .consumed)
+        XCTAssertFalse(InputProcessor.shared.processDragGesture(
+            deltaX: 12.0,
+            deltaY: 12.0,
+            timestamp: 24.05,
+            sourceEvent: dragMotionEvent(deltaX: 12, deltaY: 12, timestamp: 24.05)
+        ).consumedMotion)
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .up, timestamp: 24.10)), .consumed)
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .up, timestamp: 24.15)), .passthrough)
+
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_releaseTimeScrollPreventsDragAndHoldFallback() {
+        let parameters = MouseGestureParameters(
+            clickTimeThreshold: 0.20,
+            dragDistanceThreshold: 12,
+            scrollActivationThreshold: 1,
+            dragInterpretationMode: .directional,
+            actionFiringMode: .oncePerHold
+        )
+        let trigger = RecordedEvent(type: .mouse, code: 3, modifiers: 0, displayComponents: ["🖱4"], deviceFilter: nil)
+        Options.shared.buttons.binding = [
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .hold, gestureParameters: parameters),
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdDragRight, gestureParameters: parameters),
+            ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true, gestureType: .holdScrollUp, gestureParameters: parameters),
+        ]
+        ButtonUtils.shared.invalidateCache()
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 25.0)), .consumed)
+        let scroll = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 1,
+            horizontalDelta: 0,
+            timestamp: 25.05,
+            sourceEvent: scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 25.05)
+        )
+        let drag = InputProcessor.shared.processDragGesture(
+            deltaX: 20.0,
+            deltaY: 0.0,
+            timestamp: 25.10,
+            sourceEvent: dragMotionEvent(deltaX: 20, deltaY: 0, timestamp: 25.10)
+        )
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .up, timestamp: 25.30)), .consumed)
+
+        XCTAssertTrue(scroll.consumedVertical)
+        XCTAssertFalse(drag.consumedMotion)
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
     func testProcess_holdDragUsesConfigurableSensitivity() {
         configureGestureBinding(
             gestureType: .holdDragRight,

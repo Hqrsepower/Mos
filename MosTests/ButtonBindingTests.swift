@@ -291,6 +291,105 @@ final class ButtonBindingTests: XCTestCase {
         XCTAssertEqual(captured?.gestureType, .holdDragRight)
     }
 
+    func testMouseGestureCaptureRecorder_automaticInfersClick() {
+        let captured = capture(mode: .automatic, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 1.0),
+            .buttonUp(mouseEvent(phase: .up), timestamp: 1.05),
+            .timer(timestamp: 1.36)
+        ])
+
+        XCTAssertEqual(captured?.gestureType, .singleClick)
+    }
+
+    func testMouseGestureCaptureRecorder_automaticInfersDoubleClick() {
+        let captured = capture(mode: .automatic, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 1.0),
+            .buttonUp(mouseEvent(phase: .up), timestamp: 1.05),
+            .buttonDown(mouseEvent(phase: .down), timestamp: 1.16),
+            .buttonUp(mouseEvent(phase: .up), timestamp: 1.20)
+        ])
+
+        XCTAssertEqual(captured?.gestureType, .doubleClick)
+    }
+
+    func testMouseGestureCaptureRecorder_automaticInfersHoldOnRelease() {
+        let captured = capture(mode: .automatic, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 2.0),
+            .timer(timestamp: 2.40),
+            .buttonUp(mouseEvent(phase: .up), timestamp: 2.45)
+        ])
+
+        XCTAssertEqual(captured?.gestureType, .hold)
+    }
+
+    func testMouseGestureCaptureRecorder_automaticInfersHoldScrollWhileHeld() {
+        let captured = capture(mode: .automatic, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 3.0),
+            .scroll(deltaX: 0, deltaY: 1, timestamp: 3.05)
+        ])
+
+        XCTAssertEqual(captured?.gestureType, .holdScrollUp)
+    }
+
+    func testMouseGestureCaptureRecorder_automaticInfersFastHoldDragOnRelease() {
+        let captured = capture(mode: .automatic, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 4.0),
+            .pointer(deltaX: 12, deltaY: 0, timestamp: 4.05),
+            .buttonUp(mouseEvent(phase: .up), timestamp: 4.10)
+        ])
+
+        XCTAssertEqual(captured?.gestureType, .holdDragRight)
+    }
+
+    func testMouseGestureCaptureRecorder_automaticAnyDirectionDragDoesNotRequireDirectionLock() {
+        let parameters = MouseGestureParameters(dragInterpretationMode: .anyDirection)
+        let recorder = MouseGestureCaptureRecorder(
+            mode: .automatic,
+            thresholds: MouseGestureThresholds(
+                holdThreshold: 0.3,
+                dragDistanceThreshold: 10,
+                directionLockThreshold: 20,
+                scrollActivationThreshold: 1,
+                doubleClickInterval: 0.25
+            ),
+            gestureParameters: parameters
+        )
+        recorder.arm()
+
+        XCTAssertNil(recorder.handle(.buttonDown(mouseEvent(phase: .down), timestamp: 5.0)))
+        XCTAssertNil(recorder.handle(.pointer(deltaX: 10, deltaY: 10, timestamp: 5.05)))
+        let captured = recorder.handle(.buttonUp(mouseEvent(phase: .up), timestamp: 5.10))
+
+        XCTAssertEqual(captured?.gestureType, .holdDragUp)
+        XCTAssertEqual(captured?.gestureParameters?.dragInterpretationMode, .anyDirection)
+    }
+
+    func testMouseGestureCaptureRecorder_retryCancelAndConfirm() {
+        let recorder = MouseGestureCaptureRecorder(mode: .automatic)
+        recorder.arm()
+        recorder.cancel()
+        XCTAssertEqual(recorder.state, .cancelled)
+
+        recorder.retry()
+        XCTAssertEqual(recorder.state, .armed)
+        _ = recorder.handle(.buttonDown(mouseEvent(phase: .down), timestamp: 6.0))
+        _ = recorder.handle(.buttonUp(mouseEvent(phase: .up), timestamp: 6.05))
+        _ = recorder.handle(.timer(timestamp: 6.36))
+
+        XCTAssertEqual(recorder.confirmCapturedTrigger()?.gestureType, .singleClick)
+    }
+
+    func testMouseGestureCaptureRecorder_automaticDoesNotCaptureHoldRelease() {
+        let captured = capture(mode: .automatic, inputs: [
+            .buttonDown(mouseEvent(phase: .down), timestamp: 7.0),
+            .timer(timestamp: 7.40),
+            .buttonUp(mouseEvent(phase: .up), timestamp: 7.45)
+        ])
+
+        XCTAssertNotEqual(captured?.gestureType, .holdRelease)
+        XCTAssertEqual(captured?.gestureType, .hold)
+    }
+
     func testMouseGestureButtonMapping_verticalDirectionalPersistsSharedParameters() {
         let trigger = recordedMouse(code: 2)
         var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-vertical")
@@ -371,6 +470,29 @@ final class ButtonBindingTests: XCTestCase {
         XCTAssertTrue(bindings.allSatisfy { $0.gestureParameters?.actionFiringMode == .oncePerHold })
     }
 
+    func testMouseGestureButtonMapping_anyDirectionDragPersistsFourDirectionalBindingsWithSharedAction() {
+        let trigger = recordedMouse(code: 3)
+        var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-any-drag")
+        parameters.dragInterpretationMode = .anyDirection
+        let mapping = MouseGestureButtonMapping(
+            triggerEvent: trigger,
+            mappingID: "mapping-any-drag",
+            parameters: parameters,
+            actions: [
+                .dragAny: MouseGestureMappingAction(systemShortcutName: "missionControl"),
+                .dragLeft: MouseGestureMappingAction(systemShortcutName: "moveSpaceLeft")
+            ]
+        )
+
+        let bindings = mapping.applying(to: [])
+
+        XCTAssertEqual(bindings.count, 4)
+        XCTAssertEqual(Set(bindings.map(\.effectiveGestureType)), [.holdDragLeft, .holdDragRight, .holdDragUp, .holdDragDown])
+        XCTAssertTrue(bindings.allSatisfy { $0.systemShortcutName == "missionControl" })
+        XCTAssertTrue(bindings.allSatisfy { $0.gestureParameters?.mappingID == "mapping-any-drag" })
+        XCTAssertTrue(bindings.allSatisfy { $0.gestureParameters?.dragInterpretationMode == .anyDirection })
+    }
+
     func testMouseGestureButtonMapping_reconstructsExistingGroupedBindings() {
         let trigger = recordedMouse(code: 3)
         var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-existing")
@@ -405,6 +527,34 @@ final class ButtonBindingTests: XCTestCase {
         XCTAssertEqual(mapping.parameters.scrollInterpretationMode, .anyDirection)
         XCTAssertEqual(mapping.actions[.scrollAny]?.systemShortcutName, "missionControl")
         XCTAssertEqual(mapping.actions[.dragLeft]?.systemShortcutName, "moveSpaceLeft")
+    }
+
+    func testMouseGestureButtonMapping_reconstructsAnyDirectionDrag() {
+        let trigger = recordedMouse(code: 3)
+        var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-existing-drag")
+        parameters.dragInterpretationMode = .anyDirection
+        let existing = [
+            ButtonBinding(
+                triggerEvent: trigger,
+                systemShortcutName: "missionControl",
+                isEnabled: true,
+                gestureType: MouseGestureType.holdDragLeft,
+                gestureParameters: parameters
+            ),
+            ButtonBinding(
+                triggerEvent: trigger,
+                systemShortcutName: "missionControl",
+                isEnabled: true,
+                gestureType: MouseGestureType.holdDragDown,
+                gestureParameters: parameters
+            )
+        ]
+
+        let mapping = MouseGestureButtonMapping.reconstruct(triggerEvent: trigger, from: existing)
+
+        XCTAssertEqual(mapping.mappingID, "mapping-existing-drag")
+        XCTAssertEqual(mapping.parameters.dragInterpretationMode, .anyDirection)
+        XCTAssertEqual(mapping.actions[.dragAny]?.systemShortcutName, "missionControl")
     }
 
     func testMouseGestureButtonMapping_editReplacesOnlyMatchingGestureMappings() {
@@ -930,12 +1080,14 @@ final class ButtonBindingTests: XCTestCase {
             gestureType: .doubleClick,
             gestureParameters: MouseGestureParameters(
                 holdThreshold: 0.45,
+                clickTimeThreshold: 0.22,
                 dragDistanceThreshold: 16,
                 directionLockThreshold: 8,
                 scrollActivationThreshold: 2,
                 scrollRepeatThreshold: 5,
                 scrollCooldown: 0.12,
                 scrollInterpretationMode: .anyDirection,
+                dragInterpretationMode: .anyDirection,
                 actionFiringMode: .oncePerHold,
                 mappingID: "mapping-1"
             )
@@ -946,12 +1098,14 @@ final class ButtonBindingTests: XCTestCase {
         XCTAssertEqual(decoded.gestureType, .doubleClick)
         XCTAssertEqual(decoded.effectiveGestureType, .doubleClick)
         XCTAssertEqual(decoded.gestureParameters?.holdThreshold, 0.45)
+        XCTAssertEqual(decoded.gestureParameters?.clickTimeThreshold, 0.22)
         XCTAssertEqual(decoded.gestureParameters?.dragDistanceThreshold, 16)
         XCTAssertEqual(decoded.gestureParameters?.directionLockThreshold, 8)
         XCTAssertEqual(decoded.gestureParameters?.scrollActivationThreshold, 2)
         XCTAssertEqual(decoded.gestureParameters?.scrollRepeatThreshold, 5)
         XCTAssertEqual(decoded.gestureParameters?.scrollCooldown, 0.12)
         XCTAssertEqual(decoded.gestureParameters?.scrollInterpretationMode, .anyDirection)
+        XCTAssertEqual(decoded.gestureParameters?.dragInterpretationMode, .anyDirection)
         XCTAssertEqual(decoded.gestureParameters?.actionFiringMode, .oncePerHold)
         XCTAssertEqual(decoded.gestureParameters?.mappingID, "mapping-1")
     }
