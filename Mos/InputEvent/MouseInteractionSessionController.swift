@@ -183,7 +183,9 @@ final class MouseInteractionSessionController {
     }
 
     private var shouldKeepMotionTapRunning: Bool {
-        !activeSessions.isEmpty || hasActiveVirtualModifiers
+        !activeSessions.isEmpty ||
+            hasActiveVirtualModifiers ||
+            InputProcessor.shared.hasActiveDragGestureSessions
     }
 
     private func rewrite(_ event: CGEvent, as target: SyntheticMouseTarget) {
@@ -268,6 +270,25 @@ final class MouseInteractionSessionController {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             InputProcessor.shared.clearActiveBindings()
             return Unmanaged.passUnretained(event)
+        }
+
+        if event.getIntegerValueField(.eventSourceUserData) == MosEventMarker.syntheticCustom {
+            return Unmanaged.passUnretained(event)
+        }
+
+        if type == .mouseMoved ||
+            type == .leftMouseDragged ||
+            type == .rightMouseDragged ||
+            type == .otherMouseDragged {
+            let result = InputProcessor.shared.processDragGesture(
+                deltaX: Double(event.getIntegerValueField(.mouseEventDeltaX)),
+                deltaY: -Double(event.getIntegerValueField(.mouseEventDeltaY)),
+                timestamp: Double(event.timestamp) / 1_000_000_000.0,
+                sourceEvent: event
+            )
+            if result.consumedMotion {
+                return nil
+            }
         }
 
         rewriteMouseInteractionEvent(event)

@@ -14,6 +14,10 @@ enum MouseGestureType: String, Codable, CaseIterable, Equatable {
     case holdScrollDown = "holdScrollDown"
     case holdScrollLeft = "holdScrollLeft"
     case holdScrollRight = "holdScrollRight"
+    case holdDragLeft = "holdDragLeft"
+    case holdDragRight = "holdDragRight"
+    case holdDragUp = "holdDragUp"
+    case holdDragDown = "holdDragDown"
 }
 
 enum MouseGestureScrollDirection: Equatable {
@@ -28,6 +32,22 @@ enum MouseGestureScrollDirection: Equatable {
         case .down: return .holdScrollDown
         case .left: return .holdScrollLeft
         case .right: return .holdScrollRight
+        }
+    }
+}
+
+enum MouseGestureDragDirection: Equatable {
+    case left
+    case right
+    case up
+    case down
+
+    var gestureType: MouseGestureType {
+        switch self {
+        case .left: return .holdDragLeft
+        case .right: return .holdDragRight
+        case .up: return .holdDragUp
+        case .down: return .holdDragDown
         }
     }
 }
@@ -93,6 +113,12 @@ enum MouseGestureRecognizerEvent {
         delta: Double,
         timestamp: TimeInterval
     )
+    case drag(
+        trigger: MouseGestureTriggerKey,
+        deltaX: Double,
+        deltaY: Double,
+        timestamp: TimeInterval
+    )
     case cancel(trigger: MouseGestureTriggerKey)
 }
 
@@ -110,6 +136,9 @@ final class MouseGestureRecognizer {
         var downTime: TimeInterval
         var clickCount: Int
         var holdFired: Bool
+        var dragFired: Bool
+        var dragDeltaX: Double
+        var dragDeltaY: Double
         var pendingSingleClickDeadline: TimeInterval?
     }
 
@@ -143,6 +172,13 @@ final class MouseGestureRecognizer {
                 delta: delta,
                 timestamp: timestamp
             )
+        case .drag(let trigger, let deltaX, let deltaY, let timestamp):
+            return handleDrag(
+                trigger: trigger,
+                deltaX: deltaX,
+                deltaY: deltaY,
+                timestamp: timestamp
+            )
         case .cancel(let trigger):
             sessions.removeValue(forKey: trigger)
             return [.cancelTimer]
@@ -168,6 +204,9 @@ final class MouseGestureRecognizer {
             downTime: timestamp,
             clickCount: isSecondClick ? 2 : 1,
             holdFired: false,
+            dragFired: false,
+            dragDeltaX: 0.0,
+            dragDeltaY: 0.0,
             pendingSingleClickDeadline: nil
         )
 
@@ -188,9 +227,9 @@ final class MouseGestureRecognizer {
         session.isDown = false
         sessions[trigger] = session
 
-        if session.holdFired {
+        if session.holdFired || session.dragFired {
             sessions.removeValue(forKey: trigger)
-            if session.availableGestures.contains(.holdRelease) {
+            if session.holdFired && !session.dragFired && session.availableGestures.contains(.holdRelease) {
                 return [.consume, .cancelTimer, .fire(.holdRelease)]
             }
             return [.consume, .cancelTimer]
@@ -266,5 +305,56 @@ final class MouseGestureRecognizer {
         session.holdFired = true
         sessions[trigger] = session
         return [.consume, .fire(gestureType)]
+    }
+
+    private func handleDrag(
+        trigger: MouseGestureTriggerKey,
+        deltaX: Double,
+        deltaY: Double,
+        timestamp: TimeInterval
+    ) -> [MouseGestureRecognizerDecision] {
+        guard var session = sessions[trigger],
+              session.isDown,
+              !session.dragFired else {
+            return []
+        }
+
+        session.dragDeltaX += deltaX
+        session.dragDeltaY += deltaY
+        sessions[trigger] = session
+
+        guard timestamp >= session.downTime + thresholds.holdThreshold,
+              let direction = resolvedDragDirection(
+                deltaX: session.dragDeltaX,
+                deltaY: session.dragDeltaY
+              ) else {
+            return []
+        }
+
+        let gestureType = direction.gestureType
+        guard session.availableGestures.contains(gestureType) else {
+            return []
+        }
+
+        session.dragFired = true
+        session.holdFired = true
+        sessions[trigger] = session
+        return [.consume, .fire(gestureType)]
+    }
+
+    private func resolvedDragDirection(deltaX: Double, deltaY: Double) -> MouseGestureDragDirection? {
+        let absX = abs(deltaX)
+        let absY = abs(deltaY)
+        let dominantDistance = max(absX, absY)
+
+        guard dominantDistance >= thresholds.dragDistanceThreshold,
+              abs(absX - absY) >= thresholds.directionLockThreshold else {
+            return nil
+        }
+
+        if absX > absY {
+            return deltaX < 0 ? .left : .right
+        }
+        return deltaY < 0 ? .down : .up
     }
 }

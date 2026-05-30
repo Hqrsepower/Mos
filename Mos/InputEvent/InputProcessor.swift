@@ -47,6 +47,7 @@ class InputProcessor {
     private struct ActiveGestureSession {
         let recognizerTrigger: MouseGestureTriggerKey
         let downEvent: InputEvent
+        let availableGestures: Set<MouseGestureType>
     }
 
     struct ScrollGestureResult: Equatable {
@@ -56,6 +57,10 @@ class InputProcessor {
         var consumedAny: Bool {
             consumedVertical || consumedHorizontal
         }
+    }
+
+    struct DragGestureResult: Equatable {
+        var consumedMotion: Bool
     }
 
     private struct MosScrollTapReplay {
@@ -93,6 +98,12 @@ class InputProcessor {
         activeModifierFlags = 0
         MouseInteractionSessionController.shared.clearAllSessions()
         MouseInteractionSessionController.shared.refreshMotionTapState()
+    }
+
+    var hasActiveDragGestureSessions: Bool {
+        activeGestureSessions.values.contains { session in
+            Self.containsDragGesture(session.availableGestures)
+        }
     }
 
     // MARK: - Virtual Modifier Flags
@@ -200,7 +211,8 @@ class InputProcessor {
         }
         activeGestureSessions[key] = ActiveGestureSession(
             recognizerTrigger: recognizerTrigger,
-            downEvent: event
+            downEvent: event,
+            availableGestures: availableGestures
         )
         let decisions = gestureRecognizer.handle(.buttonDown(
             trigger: recognizerTrigger,
@@ -208,6 +220,7 @@ class InputProcessor {
             timestamp: eventTimestamp(event)
         ))
         applyGestureDecisions(decisions, trigger: recognizerTrigger, event: event)
+        MouseInteractionSessionController.shared.refreshMotionTapState()
     }
 
     private func processGestureUp(_ event: InputEvent, session: ActiveGestureSession) {
@@ -276,7 +289,17 @@ class InputProcessor {
                 )
                 recomputeActiveModifierFlags()
             }
-        case .singleClick, .doubleClick, .holdRelease, .holdScrollUp, .holdScrollDown, .holdScrollLeft, .holdScrollRight:
+        case .singleClick,
+             .doubleClick,
+             .holdRelease,
+             .holdScrollUp,
+             .holdScrollDown,
+             .holdScrollLeft,
+             .holdScrollRight,
+             .holdDragLeft,
+             .holdDragRight,
+             .holdDragUp,
+             .holdDragDown:
             fireDiscreteGestureAction(action, inputModifiers: event.modifiers)
         }
     }
@@ -473,6 +496,45 @@ class InputProcessor {
             return true
         }
         return false
+    }
+
+    func processDragGesture(
+        deltaX: Double,
+        deltaY: Double,
+        timestamp: TimeInterval,
+        sourceEvent: CGEvent
+    ) -> DragGestureResult {
+        guard sourceEvent.getIntegerValueField(.eventSourceUserData) != MosEventMarker.syntheticCustom,
+              deltaX != 0.0 || deltaY != 0.0 else {
+            return DragGestureResult(consumedMotion: false)
+        }
+
+        for session in activeGestureSessions.values where Self.containsDragGesture(session.availableGestures) {
+            let decisions = gestureRecognizer.handle(.drag(
+                trigger: session.recognizerTrigger,
+                deltaX: deltaX,
+                deltaY: deltaY,
+                timestamp: timestamp
+            ))
+            guard decisions.contains(.consume) else {
+                continue
+            }
+            applyGestureDecisions(
+                decisions,
+                trigger: session.recognizerTrigger,
+                event: session.downEvent
+            )
+            return DragGestureResult(consumedMotion: true)
+        }
+
+        return DragGestureResult(consumedMotion: false)
+    }
+
+    private static func containsDragGesture(_ gestures: Set<MouseGestureType>) -> Bool {
+        gestures.contains(.holdDragLeft) ||
+            gestures.contains(.holdDragRight) ||
+            gestures.contains(.holdDragUp) ||
+            gestures.contains(.holdDragDown)
     }
 
     private func mosScrollTapReplay(for action: ResolvedAction, event: InputEvent) -> MosScrollTapReplay? {

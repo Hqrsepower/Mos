@@ -1024,6 +1024,133 @@ final class InputProcessorTests: XCTestCase {
         XCTAssertTrue(observedEvents.isEmpty)
     }
 
+    func testProcess_holdDragRightDispatchesMatchedActionAndConsumesMotion() {
+        configureGestureBinding(gestureType: .holdDragRight, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 17.0)), .consumed)
+        XCTAssertTrue(MouseInteractionSessionController.shared.isMotionTapRunning)
+
+        let result = InputProcessor.shared.processDragGesture(
+            deltaX: 12.0,
+            deltaY: 0.0,
+            timestamp: 17.40,
+            sourceEvent: dragMotionEvent(deltaX: 12, deltaY: 0, timestamp: 17.40)
+        )
+
+        XCTAssertTrue(result.consumedMotion)
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .up, timestamp: 17.50)), .consumed)
+        XCTAssertFalse(MouseInteractionSessionController.shared.isMotionTapRunning)
+    }
+
+    func testProcess_holdDragFiresOnceAndSubsequentMotionPassesThrough() {
+        configureGestureBinding(gestureType: .holdDragRight, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 18.0)), .consumed)
+
+        let first = InputProcessor.shared.processDragGesture(
+            deltaX: 12.0,
+            deltaY: 0.0,
+            timestamp: 18.40,
+            sourceEvent: dragMotionEvent(deltaX: 12, deltaY: 0, timestamp: 18.40)
+        )
+        let second = InputProcessor.shared.processDragGesture(
+            deltaX: 12.0,
+            deltaY: 0.0,
+            timestamp: 18.45,
+            sourceEvent: dragMotionEvent(deltaX: 12, deltaY: 0, timestamp: 18.45)
+        )
+
+        XCTAssertTrue(first.consumedMotion)
+        XCTAssertFalse(second.consumedMotion)
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_holdDragBelowThresholdDoesNotDispatchOrConsumeMotion() {
+        configureGestureBinding(gestureType: .holdDragRight, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 19.0)), .consumed)
+        let result = InputProcessor.shared.processDragGesture(
+            deltaX: 8.0,
+            deltaY: 0.0,
+            timestamp: 19.40,
+            sourceEvent: dragMotionEvent(deltaX: 8, deltaY: 0, timestamp: 19.40)
+        )
+
+        XCTAssertFalse(result.consumedMotion)
+        XCTAssertTrue(observedEvents.isEmpty)
+    }
+
+    func testProcess_holdDragNonMatchingDirectionPassesThrough() {
+        configureGestureBinding(gestureType: .holdDragLeft, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 20.0)), .consumed)
+        let result = InputProcessor.shared.processDragGesture(
+            deltaX: 12.0,
+            deltaY: 0.0,
+            timestamp: 20.40,
+            sourceEvent: dragMotionEvent(deltaX: 12, deltaY: 0, timestamp: 20.40)
+        )
+
+        XCTAssertFalse(result.consumedMotion)
+        XCTAssertTrue(observedEvents.isEmpty)
+    }
+
+    func testProcess_ordinaryPointerMotionUnaffectedWithoutDragBinding() {
+        let result = InputProcessor.shared.processDragGesture(
+            deltaX: 12.0,
+            deltaY: 0.0,
+            timestamp: 21.0,
+            sourceEvent: dragMotionEvent(deltaX: 12, deltaY: 0, timestamp: 21.0)
+        )
+
+        XCTAssertFalse(result.consumedMotion)
+        XCTAssertFalse(MouseInteractionSessionController.shared.isMotionTapRunning)
+    }
+
+    func testProcess_holdDragIgnoresSyntheticCustomMotionEvents() {
+        configureGestureBinding(gestureType: .holdDragRight, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 22.0)), .consumed)
+        let event = dragMotionEvent(deltaX: 12, deltaY: 0, timestamp: 22.40)
+        event.setIntegerValueField(.eventSourceUserData, value: MosEventMarker.syntheticCustom)
+
+        let result = InputProcessor.shared.processDragGesture(
+            deltaX: 12.0,
+            deltaY: 0.0,
+            timestamp: 22.40,
+            sourceEvent: event
+        )
+
+        XCTAssertFalse(result.consumedMotion)
+        XCTAssertTrue(observedEvents.isEmpty)
+    }
+
     func testProcess_statefulMouseShortcut_preservesPhysicalModifierFlagsOnSyntheticMouseEvents() {
         let trigger = RecordedEvent(type: .mouse, code: 3, modifiers: UInt(CGEventFlags.maskShift.rawValue), displayComponents: ["⇧", "🖱4"], deviceFilter: nil)
         let binding = ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true)
@@ -1428,6 +1555,24 @@ final class InputProcessorTests: XCTestCase {
         )!
         event.timestamp = UInt64(timestamp * 1_000_000_000.0)
         ScrollEvent.isTrackpadCallCount = ScrollEvent.isTrackpadCallSamplingRate - 1
+        return event
+    }
+
+    private func dragMotionEvent(
+        deltaX: Int64,
+        deltaY: Int64,
+        timestamp: TimeInterval
+    ) -> CGEvent {
+        let event = CGEvent(
+            mouseEventSource: nil,
+            mouseType: .otherMouseDragged,
+            mouseCursorPosition: CGPoint(x: 40 + CGFloat(deltaX), y: 40 + CGFloat(deltaY)),
+            mouseButton: .center
+        )!
+        event.setIntegerValueField(.mouseEventButtonNumber, value: 3)
+        event.setIntegerValueField(.mouseEventDeltaX, value: deltaX)
+        event.setIntegerValueField(.mouseEventDeltaY, value: deltaY)
+        event.timestamp = UInt64(timestamp * 1_000_000_000.0)
         return event
     }
 
