@@ -155,6 +155,13 @@ extension PreferencesApplicationViewController: NSTableViewDelegate, NSTableView
         // 展示到指定位置
         present(scrollingWithApplicationViewController, asPopoverRelativeTo: sender.bounds, of: sender, preferredEdge: NSRectEdge.maxX, behavior: NSPopover.Behavior.transient)
     }
+    @objc func settingButtonsButtonClick(_ sender: NSButton!) {
+        let row = sender.tag
+        guard let application = Options.shared.application.applications.get(by: row) else { return }
+        let buttonsWithApplicationViewController = PreferencesButtonsWithApplicationViewController()
+        buttonsWithApplicationViewController.updateTargetApplication(with: application)
+        present(buttonsWithApplicationViewController, asPopoverRelativeTo: sender.bounds, of: sender, preferredEdge: NSRectEdge.maxX, behavior: .transient)
+    }
     // 构建表格数据 (循环生成行)
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tableColumnIdentifier = tableColumn?.identifier,
@@ -172,14 +179,55 @@ extension PreferencesApplicationViewController: NSTableViewDelegate, NSTableView
                 return cell
             // 设定: 滚动
             case CellIdentifiers.scrollingCell:
-                let button = cell.subviews[0] as! NSButton
-                button.tag = row
-                button.target = self
-                button.action = #selector(settingScrollingButtonClick)
+                configureSettingsCell(cell, row: row)
                 return cell
             default: break
         }
         return nil
+    }
+
+    private func configureSettingsCell(_ cell: NSTableCellView, row: Int) {
+        cell.subviews.forEach { $0.removeFromSuperview() }
+
+        let scrollingButton = settingsButton(
+            title: NSLocalizedString("Scroll", comment: "App-specific scrolling settings button"),
+            imageName: "SF.circle.dotted.circle",
+            action: #selector(settingScrollingButtonClick)
+        )
+        let buttonsButton = settingsButton(
+            title: NSLocalizedString("Buttons", comment: "App-specific button bindings settings button"),
+            imageName: "SF.button.horizontal.top.press",
+            action: #selector(settingButtonsButtonClick)
+        )
+        scrollingButton.tag = row
+        buttonsButton.tag = row
+
+        let stack = NSStackView(views: [scrollingButton, buttonsButton])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.distribution = .fillEqually
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: cell.trailingAnchor),
+            stack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            stack.heightAnchor.constraint(lessThanOrEqualTo: cell.heightAnchor, constant: -2),
+        ])
+    }
+
+    private func settingsButton(title: String, imageName: String, action: Selector) -> NSButton {
+        let button = NSButton(title: "", target: self, action: action)
+        button.image = NSImage(named: imageName)
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        return button
     }
     // 行高
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {

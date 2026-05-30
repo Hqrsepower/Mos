@@ -21,7 +21,8 @@ final class ButtonBindingTests: XCTestCase {
 
     private func makeButtonCell(
         binding: ButtonBinding,
-        onOpenTargetSelectionRequested: @escaping () -> Void = {}
+        onOpenTargetSelectionRequested: @escaping () -> Void = {},
+        onTriggerRecordingRequested: @escaping () -> Void = {}
     ) -> ButtonTableCellView {
         let cell = ButtonTableCellView(frame: NSRect(x: 0, y: 0, width: 420, height: 44))
         let keyContainer = NSView(frame: NSRect(x: 0, y: 0, width: 140, height: 44))
@@ -37,6 +38,7 @@ final class ButtonBindingTests: XCTestCase {
             onShortcutSelected: { _ in },
             onCustomShortcutRecorded: { _ in },
             onOpenTargetSelectionRequested: onOpenTargetSelectionRequested,
+            onTriggerRecordingRequested: onTriggerRecordingRequested,
             onDeleteRequested: {}
         )
 
@@ -49,6 +51,17 @@ final class ButtonBindingTests: XCTestCase {
 
     private func advanceMainRunLoop(by interval: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(interval))
+    }
+
+    private func textValues(in view: NSView) -> [String] {
+        var values: [String] = []
+        if let textField = view as? NSTextField {
+            values.append(textField.stringValue)
+        }
+        for subview in view.subviews {
+            values.append(contentsOf: textValues(in: subview))
+        }
+        return values
     }
 
     private func makeActionPopupButton() -> NSPopUpButton {
@@ -325,6 +338,29 @@ final class ButtonBindingTests: XCTestCase {
             ButtonBindingTriggerLabelFormatter.label(triggerEvent: recordedMouse(code: 9), gestureType: .holdDragLeft),
             "Mouse Button 9 + Drag Left"
         )
+    }
+
+    func testButtonTableCellView_displaysGestureTriggerLabel() {
+        let binding = binding(code: 2, gestureType: .holdScrollUp)
+        let cell = makeButtonCell(binding: binding)
+
+        XCTAssertTrue(textValues(in: cell.keyDisplayContainerView).contains("Middle Button + Scroll Up"))
+    }
+
+    func testButtonTableCellView_triggerRecordButtonInvokesCallback() {
+        let binding = binding(code: 4, gestureType: .holdRelease)
+        var didRequestRecording = false
+        let cell = makeButtonCell(binding: binding, onTriggerRecordingRequested: {
+            didRequestRecording = true
+        })
+
+        let recordButton = cell.keyDisplayContainerView.subviews
+            .compactMap { $0 as? NSButton }
+            .first { $0.title == "Record…" }
+        XCTAssertNotNil(recordButton)
+        recordButton?.performClick(nil)
+
+        XCTAssertTrue(didRequestRecording)
     }
 
     func testButtonBindingReplacement_allowsDifferentGesturesOnSameButton() {

@@ -45,6 +45,7 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
     private var onDeleteRequested: (() -> Void)?
     private var onCustomShortcutRecorded: ((String) -> Void)?
     private var onBindingUpdated: ((ButtonBinding) -> Void)?
+    private var onTriggerRecordingRequested: (() -> Void)?
     /// 当用户从 PopUpButton 菜单选择 "打开…" 时触发,
     /// 由 PreferencesButtonsViewController 弹出 OpenTargetConfigPopover.
     private var onOpenTargetSelectionRequested: (() -> Void)?
@@ -89,6 +90,7 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
         onShortcutSelected: @escaping (SystemShortcut.Shortcut?) -> Void,
         onCustomShortcutRecorded: @escaping (String) -> Void,
         onOpenTargetSelectionRequested: @escaping () -> Void,
+        onTriggerRecordingRequested: @escaping () -> Void = {},
         onDeleteRequested: @escaping () -> Void,
         onBindingUpdated: @escaping (ButtonBinding) -> Void = { _ in }
     ) {
@@ -97,6 +99,7 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
         self.onDeleteRequested = onDeleteRequested
         self.onCustomShortcutRecorded = onCustomShortcutRecorded
         self.onOpenTargetSelectionRequested = onOpenTargetSelectionRequested
+        self.onTriggerRecordingRequested = onTriggerRecordingRequested
         self.onBindingUpdated = onBindingUpdated
         // 清理可能残留的录制状态 (cell 复用时)
         customRecorder.stopRecording()
@@ -109,7 +112,7 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
         }
 
         // 配置按键显示组件
-        setupKeyDisplayView(with: binding.triggerEvent)
+        setupKeyDisplayView(with: binding)
 
         // 判断是否为 Logi 按键 (code >= 1000)
         let isLogiTrigger = binding.triggerEvent.type == .mouse && LogiCenter.shared.isLogiCode(binding.triggerEvent.code)
@@ -190,7 +193,7 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
     }
 
     // 创建按键视图
-    private func setupKeyDisplayView(with recordedEvent: RecordedEvent) {
+    private func setupKeyDisplayView(with binding: ButtonBinding) {
         // 清理旧的子视图（复用 cell 时会有残留）
         keyDisplayContainerView.subviews.forEach { $0.removeFromSuperview() }
 
@@ -198,14 +201,33 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
         keyPreview = KeyPreview()
         keyDisplayContainerView.addSubview(keyPreview)
 
+        let editButton = NSButton(
+            title: NSLocalizedString("Record…", comment: "Button binding trigger edit button"),
+            target: self,
+            action: #selector(recordTrigger(_:))
+        )
+        editButton.bezelStyle = .rounded
+        editButton.controlSize = .small
+        editButton.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        editButton.translatesAutoresizingMaskIntoConstraints = false
+        keyDisplayContainerView.addSubview(editButton)
+
         // 靠左对齐，按内容尺寸显示
         NSLayoutConstraint.activate([
             keyPreview.leadingAnchor.constraint(equalTo: keyDisplayContainerView.leadingAnchor),
             keyPreview.centerYAnchor.constraint(equalTo: keyDisplayContainerView.centerYAnchor),
+            keyPreview.trailingAnchor.constraint(lessThanOrEqualTo: editButton.leadingAnchor, constant: -6),
+
+            editButton.trailingAnchor.constraint(lessThanOrEqualTo: keyDisplayContainerView.trailingAnchor),
+            editButton.centerYAnchor.constraint(equalTo: keyDisplayContainerView.centerYAnchor),
         ])
 
         // 设置事件内容
-        keyPreview.update(from: recordedEvent.displayComponents, status: .normal)
+        keyPreview.update(from: [ButtonBindingTriggerLabelFormatter.label(for: binding)], status: .normal)
+    }
+
+    @objc private func recordTrigger(_ sender: NSButton) {
+        onTriggerRecordingRequested?()
     }
 
     /// 绘制虚线分隔符
@@ -531,7 +553,7 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
         currentBinding = updated
         currentTriggerCode = 0
         currentCapturePresentationStatus = .normal
-        setupKeyDisplayView(with: updated.triggerEvent)
+        setupKeyDisplayView(with: updated)
         setupActionPopUpButton(showLogiActions: false)
         onBindingUpdated?(updated)
         hideConflictPopover()
@@ -665,7 +687,9 @@ class ButtonTableCellView: NSTableCellView, NSMenuDelegate {
                 triggerEvent: old.triggerEvent,
                 systemShortcutName: shortcut?.identifier ?? "",
                 isEnabled: shortcut != nil,
-                createdAt: old.createdAt
+                createdAt: old.createdAt,
+                gestureType: old.gestureType,
+                gestureParameters: old.gestureParameters
             )
         }
         refreshActionDisplay()
@@ -810,11 +834,13 @@ extension ButtonTableCellView: KeyRecorderDelegate {
             self.applyLocalBindingChange { old in
                 ButtonBinding(
                     id: old.id,
-                    triggerEvent: old.triggerEvent,
-                    systemShortcutName: actionName,
-                    isEnabled: true,
-                    createdAt: old.createdAt
-                )
+                triggerEvent: old.triggerEvent,
+                systemShortcutName: actionName,
+                isEnabled: true,
+                createdAt: old.createdAt,
+                gestureType: old.gestureType,
+                gestureParameters: old.gestureParameters
+            )
             }
             self.refreshActionDisplay()
             self.onCustomShortcutRecorded?(actionName)

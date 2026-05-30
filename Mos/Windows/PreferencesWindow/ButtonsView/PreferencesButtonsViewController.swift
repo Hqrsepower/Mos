@@ -12,10 +12,23 @@ class PreferencesButtonsViewController: NSViewController {
 
     // MARK: - Recorder
     private var recorder = KeyRecorder()
+    private var gestureRecorderPopover: MouseGestureCapturePopoverController?
 
     // MARK: - Data
     private var buttonBindings: [ButtonBinding] = []
     private var currentOpenTargetPopover: OpenTargetConfigPopover?
+    var bindingSaveTarget: ButtonBindingSaveTarget = .global {
+        didSet {
+            guard isViewLoaded else { return }
+            loadOptionsToView()
+        }
+    }
+    var isBindingEditingEnabled = true {
+        didSet {
+            guard isViewLoaded else { return }
+            updateEditingAvailability()
+        }
+    }
 
     // MARK: - UI Elements
     // 表格
@@ -29,6 +42,7 @@ class PreferencesButtonsViewController: NSViewController {
     @IBOutlet weak var delButton: NSButton!
     // Logi HID 活动指示器 (底部右下角 spinner, 仅与 UI 呈现相关, 不参与业务逻辑判定)
     @IBOutlet weak var activityIndicator: NSProgressIndicator!
+    private var latencyWarningLabel: NSTextField?
 
     // MARK: - Activity Indicator State (UI-only)
     /// 最短可见时长 (秒): 防止快速结束的查询让 spinner 只闪一下造成困惑.
@@ -61,6 +75,8 @@ class PreferencesButtonsViewController: NSViewController {
         tableView.dataSource = self
         // 读取设置
         loadOptionsToView()
+        setupLatencyWarningLabel()
+        updateLatencyWarning()
         // 指示器: tooltip + 订阅 Manager 活动状态变化通知
         setupActivityIndicator()
     }
@@ -90,7 +106,7 @@ class PreferencesButtonsViewController: NSViewController {
 
     // 添加
     @IBAction func addItemClick(_ sender: NSButton) {
-        recorder.startRecording(from: sender)
+        presentGestureRecorder(from: sender, replacing: nil)
     }
     // 删除
     @IBAction func removeItemClick(_ sender: NSButton) {
@@ -110,9 +126,11 @@ class PreferencesButtonsViewController: NSViewController {
 extension PreferencesButtonsViewController {
     // 从 Options 加载到界面
     func loadOptionsToView() {
-        buttonBindings = Options.shared.buttons.binding
+        buttonBindings = bindingSaveTarget.bindings
         tableView.reloadData()
         toggleNoDataHint()
+        updateEditingAvailability()
+        updateLatencyWarning()
     }
 
     private func collectButtonBindingCodes() -> Set<UInt16> {
@@ -125,42 +143,55 @@ extension PreferencesButtonsViewController {
 
     // 保存界面到 Options, 并同步 divert 状态
     func syncViewWithOptions() {
-        Options.shared.buttons.binding = buttonBindings
-        ButtonUtils.shared.invalidateCache()
+        bindingSaveTarget.save(buttonBindings)
         // 绑定变更后同步 HID++ divert: 只 divert 有绑定的按键
-        let codes = collectButtonBindingCodes()
-        LogiCenter.shared.setUsage(source: .buttonBinding, codes: codes)
+        if case .global = bindingSaveTarget {
+            let codes = collectButtonBindingCodes()
+            LogiCenter.shared.setUsage(source: .buttonBinding, codes: codes)
+        }
+        updateLatencyWarning()
     }
 
     // 更新删除按钮状态
     func updateDelButtonState() {
-        delButton.isEnabled = tableView.selectedRow != -1
+        delButton.isEnabled = isBindingEditingEnabled && tableView.selectedRow != -1
     }
 
     // 设置录制按钮回调
     private func setupRecordButtonCallback() {
         createButton.onMouseDown = { [weak self] target in
-            self?.recorder.startRecording(from: target)
+            self?.presentGestureRecorder(from: target, replacing: nil)
         }
     }
     
-    private func addRecordedEvent(_ event: InputEvent, isDuplicate: Bool) {
+    private func addRecordedEvent(
+        _ event: InputEvent,
+        gestureType: MouseGestureType = .singleClick,
+        gestureParameters: MouseGestureParameters? = nil
+    ) {
         let recordedEvent = normalizedRecordedEventForButtonBinding(from: event)
-        let normalizedDuplicate = buttonBindings.contains(where: { $0.triggerEvent == recordedEvent })
+        let candidate = ButtonBinding(
+            triggerEvent: recordedEvent,
+            systemShortcutName: "",
+            isEnabled: false,
+            gestureType: gestureType,
+            gestureParameters: gestureParameters
+        )
+        let normalizedDuplicate = buttonBindings.contains(where: { $0.triggerIdentity == candidate.triggerIdentity })
 
         if normalizedDuplicate {
-            if let existing = buttonBindings.first(where: { $0.triggerEvent == recordedEvent }) {
+            if let existing = buttonBindings.first(where: { $0.triggerIdentity == candidate.triggerIdentity }) {
                 highlightExistingRow(with: existing.id)
             }
             return
         }
 
-        let binding = ButtonBinding(triggerEvent: recordedEvent, systemShortcutName: "", isEnabled: false)
-        buttonBindings.append(binding)
+        buttonBindings.append(candidate)
         tableView.reloadData()
         toggleNoDataHint()
         notifyBLEHIDPPUnstableIfNeeded(for: recordedEvent)
         syncViewWithOptions()
+        updateLatencyWarning()
     }
 
     private func notifyBLEHIDPPUnstableIfNeeded(for event: RecordedEvent) {
@@ -207,7 +238,10 @@ extension PreferencesButtonsViewController {
                 id: oldBinding.id,
                 triggerEvent: oldBinding.triggerEvent,
                 systemShortcutName: shortcut.identifier,
-                isEnabled: true
+                isEnabled: true,
+                createdAt: oldBinding.createdAt,
+                gestureType: oldBinding.gestureType,
+                gestureParameters: oldBinding.gestureParameters
             )
         } else {
             // 清除绑定:保持触发事件,清空快捷键名称并禁用
@@ -215,7 +249,10 @@ extension PreferencesButtonsViewController {
                 id: oldBinding.id,
                 triggerEvent: oldBinding.triggerEvent,
                 systemShortcutName: "",
-                isEnabled: false
+                isEnabled: false,
+                createdAt: oldBinding.createdAt,
+                gestureType: oldBinding.gestureType,
+                gestureParameters: oldBinding.gestureParameters
             )
         }
 
@@ -232,7 +269,9 @@ extension PreferencesButtonsViewController {
             triggerEvent: old.triggerEvent,
             systemShortcutName: name,
             isEnabled: true,
-            createdAt: old.createdAt
+            createdAt: old.createdAt,
+            gestureType: old.gestureType,
+            gestureParameters: old.gestureParameters
         )
         syncViewWithOptions()
     }
@@ -246,7 +285,9 @@ extension PreferencesButtonsViewController {
             triggerEvent: old.triggerEvent,
             openTarget: payload,
             isEnabled: true,
-            createdAt: old.createdAt
+            createdAt: old.createdAt,
+            gestureType: old.gestureType,
+            gestureParameters: old.gestureParameters
         )
         syncViewWithOptions()
         tableView.reloadData()
@@ -258,6 +299,109 @@ extension PreferencesButtonsViewController {
         tableView.reloadData()
         toggleNoDataHint()
         syncViewWithOptions()
+        updateLatencyWarning()
+    }
+
+    private func replaceTrigger(for id: UUID, with captured: MouseGestureCapturedTrigger) {
+        guard let index = buttonBindings.firstIndex(where: { $0.id == id }) else { return }
+        let old = buttonBindings[index]
+        let normalizedTrigger = normalizedRecordedEventForButtonBinding(from: captured.triggerEvent)
+
+        let updated: ButtonBinding
+        if let payload = old.openTarget {
+            updated = ButtonBinding(
+                id: old.id,
+                triggerEvent: normalizedTrigger,
+                openTarget: payload,
+                isEnabled: old.isEnabled,
+                createdAt: old.createdAt,
+                gestureType: captured.gestureType,
+                gestureParameters: captured.gestureParameters
+            )
+        } else {
+            updated = ButtonBinding(
+                id: old.id,
+                triggerEvent: normalizedTrigger,
+                systemShortcutName: old.systemShortcutName,
+                isEnabled: old.isEnabled,
+                createdAt: old.createdAt,
+                gestureType: captured.gestureType,
+                gestureParameters: captured.gestureParameters
+            )
+        }
+
+        buttonBindings = ButtonBindingReplacement.replacing(updated, in: buttonBindings)
+        tableView.reloadData()
+        toggleNoDataHint()
+        notifyBLEHIDPPUnstableIfNeeded(for: normalizedTrigger)
+        syncViewWithOptions()
+        updateLatencyWarning()
+    }
+
+    private func presentGestureRecorder(from sourceView: NSView, replacing binding: ButtonBinding?) {
+        guard isBindingEditingEnabled else { return }
+        let popover = MouseGestureCapturePopoverController()
+        gestureRecorderPopover = popover
+        popover.onCommit = { [weak self] captured in
+            guard let self = self else { return }
+            if let binding {
+                self.replaceTrigger(for: binding.id, with: captured)
+            } else {
+                let event = InputEvent(
+                    type: captured.triggerEvent.type,
+                    code: captured.triggerEvent.code,
+                    modifiers: CGEventFlags(rawValue: UInt64(captured.triggerEvent.modifiers)),
+                    phase: .down,
+                    source: .hidPP,
+                    device: nil
+                )
+                self.addRecordedEvent(
+                    event,
+                    gestureType: captured.gestureType,
+                    gestureParameters: captured.gestureParameters
+                )
+            }
+            self.gestureRecorderPopover = nil
+        }
+        popover.onCancel = { [weak self] in
+            self?.gestureRecorderPopover = nil
+        }
+        popover.show(at: sourceView)
+    }
+
+    private func normalizedRecordedEventForButtonBinding(from event: RecordedEvent) -> RecordedEvent {
+        guard event.type == .mouse,
+              LogiCenter.shared.isLogiCode(event.code) else { return event }
+        return event.normalizedForButtonBinding(
+            diagnosis: LogiCenter.shared.buttonCaptureDiagnosis(forMosCode: event.code)
+        )
+    }
+
+    private func updateEditingAvailability() {
+        createButton?.isEnabled = isBindingEditingEnabled
+        addButton?.isEnabled = isBindingEditingEnabled
+        delButton?.isEnabled = isBindingEditingEnabled && tableView?.selectedRow != -1
+        tableView?.isEnabled = isBindingEditingEnabled
+    }
+
+    private func updateLatencyWarning() {
+        latencyWarningLabel?.isHidden = !ButtonBindingLatencyWarning.hasSingleClickLatency(in: buttonBindings)
+    }
+
+    private func setupLatencyWarningLabel() {
+        guard latencyWarningLabel == nil else { return }
+        let label = NSTextField(wrappingLabelWithString: NSLocalizedString("Single-click actions may be delayed slightly while Mos waits to see whether a second click occurs.", comment: "Mouse gesture single/double click latency warning"))
+        label.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        label.textColor = NSColor.secondaryLabelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.isHidden = true
+        tableFoot.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: addButton.trailingAnchor, constant: 12),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: tableFoot.trailingAnchor, constant: -8),
+            label.centerYAnchor.constraint(equalTo: addButton.centerYAnchor),
+        ])
+        latencyWarningLabel = label
     }
 
     private func presentOpenTargetPopover(forBindingID id: UUID) {
@@ -277,6 +421,459 @@ extension PreferencesButtonsViewController {
             self?.currentOpenTargetPopover = nil
         }
         popover.show(at: cell.actionPopUpButton, existing: existing)
+    }
+}
+
+final class MouseGestureCapturePopoverController: NSObject, NSPopoverDelegate {
+    private static let eventNotification = Notification.Name("MouseGestureCapturePopoverController.event")
+    private static let cancelNotification = Notification.Name("MouseGestureCapturePopoverController.cancel")
+
+    var onCommit: ((MouseGestureCapturedTrigger) -> Void)?
+    var onCancel: (() -> Void)?
+
+    private let popover = NSPopover()
+    private var recorder = MouseGestureCaptureRecorder(mode: .click)
+    private var captureMode: MouseGestureCaptureMode = .click
+    private var captured: MouseGestureCapturedTrigger?
+    private var interceptor: Interceptor?
+    private var holdTimer: Timer?
+    private var clickTimer: Timer?
+    private var didComplete = false
+
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let capturedLabel = NSTextField(labelWithString: "")
+    private let confirmButton = NSButton(title: NSLocalizedString("Save", comment: "Confirm captured mouse gesture"), target: nil, action: nil)
+    private let modePopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+
+    deinit {
+        stopRecording()
+    }
+
+    func show(at sourceView: NSView) {
+        popover.delegate = self
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = buildContentViewController()
+        popover.show(relativeTo: sourceView.bounds, of: sourceView, preferredEdge: .maxY)
+        startRecording()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        stopRecording()
+        if !didComplete {
+            onCancel?()
+        }
+    }
+
+    private func buildContentViewController() -> NSViewController {
+        let controller = NSViewController()
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let title = NSTextField(labelWithString: NSLocalizedString("Record Gesture", comment: "Mouse gesture capture popover title"))
+        title.font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(title)
+
+        configureModePopUp()
+        modePopUp.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(modePopUp)
+
+        statusLabel.stringValue = NSLocalizedString("Waiting for mouse input…", comment: "Mouse gesture recorder armed status")
+        statusLabel.textColor = NSColor.secondaryLabelColor
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(statusLabel)
+
+        capturedLabel.stringValue = NSLocalizedString("No gesture recorded", comment: "Mouse gesture recorder empty captured value")
+        capturedLabel.font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        capturedLabel.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(capturedLabel)
+
+        let cancelButton = NSButton(title: NSLocalizedString("Cancel", comment: "Cancel mouse gesture recording"), target: self, action: #selector(cancel))
+        cancelButton.bezelStyle = .rounded
+        confirmButton.target = self
+        confirmButton.action = #selector(confirm)
+        confirmButton.bezelStyle = .rounded
+        confirmButton.isEnabled = false
+
+        let buttons = NSStackView(views: [cancelButton, confirmButton])
+        buttons.orientation = .horizontal
+        buttons.alignment = .centerY
+        buttons.spacing = 8
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(buttons)
+
+        NSLayoutConstraint.activate([
+            container.widthAnchor.constraint(equalToConstant: 320),
+            title.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
+            title.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            title.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+
+            modePopUp.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 10),
+            modePopUp.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            modePopUp.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+
+            statusLabel.topAnchor.constraint(equalTo: modePopUp.bottomAnchor, constant: 12),
+            statusLabel.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+
+            capturedLabel.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 8),
+            capturedLabel.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            capturedLabel.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+
+            buttons.topAnchor.constraint(equalTo: capturedLabel.bottomAnchor, constant: 14),
+            buttons.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+            buttons.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14),
+        ])
+
+        controller.view = container
+        return controller
+    }
+
+    private func configureModePopUp() {
+        modePopUp.removeAllItems()
+        let items: [(String, MouseGestureCaptureMode)] = [
+            (NSLocalizedString("Click or Double-Click", comment: "Mouse gesture capture mode"), .click),
+            (NSLocalizedString("Hold", comment: "Mouse gesture capture mode"), .hold),
+            (NSLocalizedString("Hold and Release", comment: "Mouse gesture capture mode"), .holdRelease),
+            (NSLocalizedString("Hold + Scroll", comment: "Mouse gesture capture mode"), .holdScroll),
+            (NSLocalizedString("Hold + Drag", comment: "Mouse gesture capture mode"), .holdDrag),
+        ]
+        for item in items {
+            modePopUp.addItem(withTitle: item.0)
+            modePopUp.lastItem?.representedObject = item.1
+        }
+        modePopUp.target = self
+        modePopUp.action = #selector(captureModeChanged(_:))
+    }
+
+    @objc private func captureModeChanged(_ sender: NSPopUpButton) {
+        guard let mode = sender.selectedItem?.representedObject as? MouseGestureCaptureMode else { return }
+        captureMode = mode
+        captured = nil
+        capturedLabel.stringValue = NSLocalizedString("No gesture recorded", comment: "Mouse gesture recorder empty captured value")
+        confirmButton.isEnabled = false
+        startRecording()
+    }
+
+    private func startRecording() {
+        stopRecording()
+        recorder = MouseGestureCaptureRecorder(mode: captureMode)
+        recorder.start()
+        statusLabel.stringValue = statusText(for: captureMode)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleCaptureEvent(_:)), name: Self.eventNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleCancelEvent(_:)), name: Self.cancelNotification, object: nil)
+        scheduleHoldTimer()
+
+        do {
+            interceptor = try Interceptor(
+                event: eventMask,
+                handleBy: { _, type, event, _ in
+                    if event.getIntegerValueField(.eventSourceUserData) == MosEventMarker.syntheticCustom {
+                        return nil
+                    }
+                    if type == .keyDown, event.keyCode == KeyCode.escape {
+                        DispatchQueue.main.async {
+                            NotificationCenter.default.post(name: MouseGestureCapturePopoverController.cancelNotification, object: nil)
+                        }
+                        return nil
+                    }
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(
+                            name: MouseGestureCapturePopoverController.eventNotification,
+                            object: event,
+                            userInfo: ["type": type.rawValue]
+                        )
+                    }
+                    return nil
+                },
+                listenOn: .cgSessionEventTap,
+                placeAt: .headInsertEventTap,
+                for: .defaultTap
+            )
+        } catch {
+            statusLabel.stringValue = NSLocalizedString("Unable to start recording. Check Accessibility permission.", comment: "Mouse gesture recorder accessibility error")
+        }
+    }
+
+    private func stopRecording() {
+        interceptor?.stop()
+        interceptor = nil
+        holdTimer?.invalidate()
+        clickTimer?.invalidate()
+        holdTimer = nil
+        clickTimer = nil
+        NotificationCenter.default.removeObserver(self, name: Self.eventNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: Self.cancelNotification, object: nil)
+    }
+
+    private var eventMask: CGEventMask {
+        return CGEventMask(1 << CGEventType.otherMouseDown.rawValue) |
+            CGEventMask(1 << CGEventType.otherMouseUp.rawValue) |
+            CGEventMask(1 << CGEventType.otherMouseDragged.rawValue) |
+            CGEventMask(1 << CGEventType.scrollWheel.rawValue) |
+            CGEventMask(1 << CGEventType.keyDown.rawValue)
+    }
+
+    @objc private func handleCaptureEvent(_ notification: Notification) {
+        guard let rawType = notification.userInfo?["type"] as? UInt32,
+              let type = CGEventType(rawValue: rawType) else { return }
+        let event = notification.object as! CGEvent
+
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        let captured: MouseGestureCapturedTrigger?
+        switch type {
+        case .otherMouseDown:
+            captured = recorder.handle(.buttonDown(InputEvent(fromCGEvent: event), timestamp: timestamp))
+            scheduleHoldTimer()
+        case .otherMouseUp:
+            captured = recorder.handle(.buttonUp(InputEvent(fromCGEvent: event), timestamp: timestamp))
+            scheduleClickTimerIfNeeded()
+        case .otherMouseDragged:
+            captured = recorder.handle(.pointer(
+                deltaX: Double(event.getIntegerValueField(.mouseEventDeltaX)),
+                deltaY: Double(-event.getIntegerValueField(.mouseEventDeltaY)),
+                timestamp: timestamp
+            ))
+        case .scrollWheel:
+            captured = recorder.handle(.scroll(
+                deltaX: Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis2)),
+                deltaY: Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis1)),
+                timestamp: timestamp
+            ))
+        default:
+            captured = nil
+        }
+        if let captured {
+            capture(captured)
+        }
+    }
+
+    private func scheduleHoldTimer() {
+        holdTimer?.invalidate()
+        holdTimer = Timer.scheduledTimer(withTimeInterval: MouseGestureThresholds.default.holdThreshold, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            if let captured = self.recorder.handle(.timer(timestamp: ProcessInfo.processInfo.systemUptime)) {
+                self.capture(captured)
+            }
+        }
+    }
+
+    private func scheduleClickTimerIfNeeded() {
+        guard case .pendingSingleClick = recorder.state else { return }
+        clickTimer?.invalidate()
+        clickTimer = Timer.scheduledTimer(withTimeInterval: MouseGestureThresholds.default.doubleClickInterval, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            if let captured = self.recorder.handle(.timer(timestamp: ProcessInfo.processInfo.systemUptime)) {
+                self.capture(captured)
+            }
+        }
+    }
+
+    private func capture(_ captured: MouseGestureCapturedTrigger) {
+        self.captured = captured
+        capturedLabel.stringValue = ButtonBindingTriggerLabelFormatter.label(for: captured)
+        statusLabel.stringValue = NSLocalizedString("Gesture recorded. Confirm to save it.", comment: "Mouse gesture recorder captured status")
+        confirmButton.isEnabled = true
+        stopRecording()
+    }
+
+    private func statusText(for mode: MouseGestureCaptureMode) -> String {
+        switch mode {
+        case .click:
+            return NSLocalizedString("Click the mouse button once or twice.", comment: "Mouse gesture recorder mode hint")
+        case .hold:
+            return NSLocalizedString("Hold the mouse button until Mos records the hold.", comment: "Mouse gesture recorder mode hint")
+        case .holdRelease:
+            return NSLocalizedString("Hold the mouse button, then release it.", comment: "Mouse gesture recorder mode hint")
+        case .holdScroll:
+            return NSLocalizedString("Hold the mouse button and scroll.", comment: "Mouse gesture recorder mode hint")
+        case .holdDrag:
+            return NSLocalizedString("Hold the mouse button and drag.", comment: "Mouse gesture recorder mode hint")
+        }
+    }
+
+    @objc private func cancel() {
+        didComplete = true
+        recorder.handle(.cancel)
+        stopRecording()
+        popover.performClose(nil)
+        onCancel?()
+    }
+
+    @objc private func handleCancelEvent(_ notification: Notification) {
+        cancel()
+    }
+
+    @objc private func confirm() {
+        guard let captured else { return }
+        didComplete = true
+        onCommit?(captured)
+        popover.performClose(nil)
+    }
+}
+
+final class PreferencesButtonsWithApplicationViewController: NSViewController {
+    private var currentTargetApplication: Application?
+    private var buttonsViewController: PreferencesButtonsViewController?
+    private let inheritGlobalButton = NSButton(checkboxWithTitle: NSLocalizedString("Inherit Global Bindings", comment: "App-specific button bindings inherit checkbox"), target: nil, action: nil)
+    private let customChoiceStack = NSStackView()
+    private let contentContainer = NSView()
+    private let appIconView = NSImageView()
+    private let appNameField = NSTextField(labelWithString: "")
+    private let modeHintField = NSTextField(wrappingLabelWithString: "")
+
+    override func loadView() {
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 500, height: 430))
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        buildView()
+        embedButtonsViewController()
+        reloadMode()
+    }
+
+    func updateTargetApplication(with target: Application?) {
+        currentTargetApplication = target
+        guard isViewLoaded else { return }
+        reloadMode()
+    }
+
+    private func buildView() {
+        let header = NSStackView()
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 10
+        header.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(header)
+
+        appIconView.imageScaling = .scaleProportionallyUpOrDown
+        appIconView.translatesAutoresizingMaskIntoConstraints = false
+        header.addArrangedSubview(appIconView)
+        appNameField.font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        header.addArrangedSubview(appNameField)
+
+        inheritGlobalButton.target = self
+        inheritGlobalButton.action = #selector(inheritGlobalButtonChanged(_:))
+        inheritGlobalButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(inheritGlobalButton)
+
+        modeHintField.textColor = NSColor.secondaryLabelColor
+        modeHintField.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        modeHintField.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(modeHintField)
+
+        customChoiceStack.orientation = .horizontal
+        customChoiceStack.alignment = .centerY
+        customChoiceStack.spacing = 8
+        customChoiceStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(customChoiceStack)
+
+        let copyButton = NSButton(
+            title: NSLocalizedString("Copy Global Bindings", comment: "App-specific button bindings copy global action"),
+            target: self,
+            action: #selector(copyGlobalBindings)
+        )
+        let emptyButton = NSButton(
+            title: NSLocalizedString("Start Empty", comment: "App-specific button bindings empty custom action"),
+            target: self,
+            action: #selector(startEmptyBindings)
+        )
+        for button in [copyButton, emptyButton] {
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            customChoiceStack.addArrangedSubview(button)
+        }
+
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(contentContainer)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
+            appIconView.widthAnchor.constraint(equalToConstant: 28),
+            appIconView.heightAnchor.constraint(equalToConstant: 28),
+
+            inheritGlobalButton.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
+            inheritGlobalButton.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+
+            modeHintField.topAnchor.constraint(equalTo: inheritGlobalButton.bottomAnchor, constant: 6),
+            modeHintField.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            modeHintField.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+
+            customChoiceStack.topAnchor.constraint(equalTo: modeHintField.bottomAnchor, constant: 8),
+            customChoiceStack.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+
+            contentContainer.topAnchor.constraint(equalTo: customChoiceStack.bottomAnchor, constant: 10),
+            contentContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            contentContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            contentContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+    }
+
+    private func embedButtonsViewController() {
+        let controller = Utils.instantiateControllerFromStoryboard(withIdentifier: PANEL_IDENTIFIER.buttons) as PreferencesButtonsViewController
+        addChild(controller)
+        contentContainer.addSubview(controller.view)
+        controller.view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            controller.view.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            controller.view.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            controller.view.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+            controller.view.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
+        ])
+        buttonsViewController = controller
+    }
+
+    private func reloadMode() {
+        guard let application = currentTargetApplication else { return }
+        appIconView.image = application.getIcon()
+        appIconView.toolTip = application.path
+        appNameField.stringValue = application.getName()
+
+        let hasCustomButtons = application.buttons != nil && !application.inherit
+        inheritGlobalButton.state = hasCustomButtons ? .off : .on
+        customChoiceStack.isHidden = hasCustomButtons || inheritGlobalButton.state == .on
+
+        if hasCustomButtons {
+            modeHintField.stringValue = NSLocalizedString("This app uses custom button gesture bindings.", comment: "App-specific button bindings custom mode hint")
+            buttonsViewController?.bindingSaveTarget = .application(application)
+            buttonsViewController?.isBindingEditingEnabled = true
+        } else {
+            modeHintField.stringValue = NSLocalizedString("This app uses global button gesture bindings.", comment: "App-specific button bindings inherited mode hint")
+            buttonsViewController?.bindingSaveTarget = .global
+            buttonsViewController?.isBindingEditingEnabled = false
+        }
+    }
+
+    @objc private func inheritGlobalButtonChanged(_ sender: NSButton) {
+        guard let application = currentTargetApplication else { return }
+        if sender.state == .on {
+            application.inherit = true
+            ButtonUtils.shared.invalidateCache()
+            reloadMode()
+            return
+        }
+
+        modeHintField.stringValue = NSLocalizedString("Choose how to start custom button bindings for this app.", comment: "App-specific button bindings choice hint")
+        customChoiceStack.isHidden = false
+        buttonsViewController?.isBindingEditingEnabled = false
+    }
+
+    @objc private func copyGlobalBindings() {
+        guard let application = currentTargetApplication else { return }
+        application.inherit = false
+        ButtonBindingSaveTarget.application(application).save(Options.shared.buttons.binding)
+        reloadMode()
+    }
+
+    @objc private func startEmptyBindings() {
+        guard let application = currentTargetApplication else { return }
+        application.inherit = false
+        ButtonBindingSaveTarget.application(application).save([])
+        reloadMode()
     }
 }
 
@@ -316,6 +913,13 @@ extension PreferencesButtonsViewController: NSTableViewDelegate, NSTableViewData
                 onOpenTargetSelectionRequested: { [weak self] in
                     self?.presentOpenTargetPopover(forBindingID: binding.id)
                 },
+                onTriggerRecordingRequested: { [weak self, weak cell] in
+                    guard let self = self else { return }
+                    self.presentGestureRecorder(
+                        from: cell?.keyDisplayContainerView ?? self.view,
+                        replacing: binding
+                    )
+                },
                 onDeleteRequested: { [weak self] in
                     self?.removeButtonBinding(id: binding.id)
                 },
@@ -342,6 +946,7 @@ extension PreferencesButtonsViewController: NSTableViewDelegate, NSTableViewData
     // 选择变化
     func tableViewSelectionDidChange(_ notification: Notification) {
         updateDelButtonState()
+        updateEditingAvailability()
     }
 
     // Type Selection 支持
@@ -551,12 +1156,13 @@ private extension NSTableView {
 extension PreferencesButtonsViewController: KeyRecorderDelegate {
     func validateRecordedEvent(_ recorder: KeyRecorder, event: InputEvent) -> Bool {
         let recordedEvent = normalizedRecordedEventForButtonBinding(from: event)
-        return !buttonBindings.contains(where: { $0.triggerEvent == recordedEvent })
+        let candidate = ButtonBinding(triggerEvent: recordedEvent, systemShortcutName: "", isEnabled: false)
+        return !buttonBindings.contains(where: { $0.triggerIdentity == candidate.triggerIdentity })
     }
 
     func onEventRecorded(_ recorder: KeyRecorder, didRecordEvent event: InputEvent, isDuplicate: Bool) {
         DispatchQueue.main.asyncAfter(deadline: .now() + KeyRecorder.recordingFeedbackDelay(isDuplicate: isDuplicate)) { [weak self] in
-            self?.addRecordedEvent(event, isDuplicate: isDuplicate)
+            self?.addRecordedEvent(event)
         }
     }
 
