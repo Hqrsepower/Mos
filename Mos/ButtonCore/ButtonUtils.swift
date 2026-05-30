@@ -13,6 +13,40 @@ struct ButtonBindingTriggerKey: Hashable {
     let code: UInt16
 }
 
+struct ButtonBindingProfileResolution {
+    let bindings: [ButtonBinding]
+    let scopeKey: ButtonBindingScopeKey
+}
+
+enum ButtonBindingScopeKey: Equatable {
+    case global
+    case application(path: String)
+}
+
+enum ButtonBindingProfileResolver {
+    static func resolve(
+        globalBindings: [ButtonBinding],
+        application: Application?
+    ) -> ButtonBindingProfileResolution {
+        guard let application = application else {
+            return ButtonBindingProfileResolution(bindings: globalBindings, scopeKey: .global)
+        }
+
+        guard !application.inherit else {
+            return ButtonBindingProfileResolution(bindings: globalBindings, scopeKey: .global)
+        }
+
+        guard let appButtons = application.buttons else {
+            return ButtonBindingProfileResolution(bindings: globalBindings, scopeKey: .global)
+        }
+
+        return ButtonBindingProfileResolution(
+            bindings: appButtons.binding,
+            scopeKey: .application(path: application.path)
+        )
+    }
+}
+
 class ButtonUtils {
 
     // 单例
@@ -25,6 +59,8 @@ class ButtonUtils {
     private var cachedBindings: [ButtonBinding] = []
     private var cachedBindingsByTriggerKey: [ButtonBindingTriggerKey: [ButtonBinding]] = [:]
     private var isDirty = true
+    private var cachedScopeKey: ButtonBindingScopeKey?
+    private var testingTargetApplicationProvider: (() -> Application?)?
 
     // MARK: - 获取按钮绑定配置
 
@@ -85,12 +121,17 @@ class ButtonUtils {
     /// 标记缓存失效 (绑定变更后调用)
     func invalidateCache() {
         isDirty = true
+        cachedScopeKey = nil
     }
 
     private func refreshCacheIfNeeded() {
-        guard isDirty else { return }
+        let resolution = ButtonBindingProfileResolver.resolve(
+            globalBindings: Options.shared.buttons.binding,
+            application: getTargetApplication()
+        )
+        guard isDirty || cachedScopeKey != resolution.scopeKey else { return }
 
-        cachedBindings = Options.shared.buttons.binding.map { binding in
+        cachedBindings = resolution.bindings.map { binding in
             var b = binding
             b.prepareCustomCache()
             return b
@@ -103,14 +144,28 @@ class ButtonUtils {
             )
         }
 
+        cachedScopeKey = resolution.scopeKey
         isDirty = false
     }
 
-    // MARK: - 分应用支持 (预留接口)
+    // MARK: - 分应用支持
 
-    /// 获取当前焦点应用的配置对象 (预留)
+    /// 获取当前焦点应用的配置对象
     /// - Returns: Application 对象或 nil
     private func getTargetApplication() -> Application? {
-        return nil
+        if let testingTargetApplicationProvider {
+            return testingTargetApplicationProvider()
+        }
+        return ScrollUtils.shared.getTargetApplication(from: NSWorkspace.shared.frontmostApplication)
+    }
+
+    func setTestingTargetApplicationProvider(_ provider: @escaping () -> Application?) {
+        testingTargetApplicationProvider = provider
+        invalidateCache()
+    }
+
+    func clearTestingTargetApplicationProvider() {
+        testingTargetApplicationProvider = nil
+        invalidateCache()
     }
 }
