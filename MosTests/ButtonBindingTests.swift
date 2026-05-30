@@ -400,6 +400,7 @@ final class ButtonBindingTests: XCTestCase {
     func testMouseGestureButtonMapping_verticalDirectionalPersistsSharedParameters() {
         let trigger = recordedMouse(code: 2)
         var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-vertical")
+        parameters.clickTimeThreshold = 0.42
         parameters.holdThreshold = 0.12
         parameters.dragDistanceThreshold = 18
         parameters.directionLockThreshold = 7
@@ -419,16 +420,87 @@ final class ButtonBindingTests: XCTestCase {
             ]
         )
 
-        let bindings = mapping.applying(to: [binding(code: 4, gestureType: .singleClick, action: "missionControl")])
+        let bindings = mapping.applying(to: [
+            binding(code: 2, gestureType: .singleClick, action: "showDesktop"),
+            binding(code: 4, gestureType: .singleClick, action: "missionControl")
+        ])
 
-        XCTAssertEqual(bindings.count, 4)
+        XCTAssertEqual(bindings.count, 5)
         XCTAssertNotNil(bindings.first { $0.triggerEvent.code == 4 && $0.effectiveGestureType == .singleClick })
-        let mapped = bindings.filter { $0.triggerEvent.code == 2 }
+        let mapped = bindings.filter {
+            $0.triggerEvent.code == 2 &&
+                [.holdDragLeft, .holdScrollUp, .holdScrollDown].contains($0.effectiveGestureType)
+        }
         XCTAssertEqual(Set(mapped.map(\.effectiveGestureType)), [.holdDragLeft, .holdScrollUp, .holdScrollDown])
         XCTAssertTrue(mapped.allSatisfy { $0.gestureParameters?.mappingID == "mapping-vertical" })
+        XCTAssertTrue(mapped.allSatisfy { $0.gestureParameters?.clickTimeThreshold == 0.42 })
+        XCTAssertTrue(mapped.allSatisfy { $0.gestureParameters?.dragDistanceThreshold == 18 })
         XCTAssertTrue(mapped.allSatisfy { $0.gestureParameters?.actionFiringMode == .repeatByThreshold })
         XCTAssertTrue(mapped.allSatisfy { $0.gestureParameters?.scrollRepeatThreshold == 5 })
+        XCTAssertEqual(
+            bindings.first { $0.triggerEvent.code == 2 && $0.effectiveGestureType == .singleClick }?.gestureParameters?.clickTimeThreshold,
+            0.42
+        )
         XCTAssertNil(mapped.first { $0.effectiveGestureType == .holdScrollLeft })
+    }
+
+    func testMouseGestureButtonMapping_persistsSliderParametersOnExistingTriggerCarrierWhenSlotsAreUnbound() throws {
+        let trigger = recordedMouse(code: 2)
+        var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-settings-only")
+        parameters.clickTimeThreshold = 0.48
+        parameters.dragDistanceThreshold = MouseGestureMappingPopoverController.dragDistanceSliderMaximum
+        parameters.scrollActivationThreshold = 7
+        parameters.scrollRepeatThreshold = 11
+        let click = binding(code: 2, gestureType: .singleClick, action: "missionControl")
+        let mapping = MouseGestureButtonMapping(
+            triggerEvent: trigger,
+            mappingID: "mapping-settings-only",
+            parameters: parameters,
+            actions: [:]
+        )
+
+        let encoded = try JSONEncoder().encode(mapping.applying(to: [click]))
+        let decoded = try JSONDecoder().decode([ButtonBinding].self, from: encoded)
+        let reconstructed = MouseGestureButtonMapping.reconstruct(triggerEvent: trigger, from: decoded)
+
+        XCTAssertEqual(decoded.count, 1)
+        XCTAssertEqual(decoded.first?.gestureParameters?.clickTimeThreshold, 0.48)
+        XCTAssertEqual(decoded.first?.gestureParameters?.dragDistanceThreshold, MouseGestureMappingPopoverController.dragDistanceSliderMaximum)
+        XCTAssertEqual(decoded.first?.gestureParameters?.scrollActivationThreshold, 7)
+        XCTAssertEqual(decoded.first?.gestureParameters?.scrollRepeatThreshold, 11)
+        XCTAssertEqual(reconstructed.parameters.clickTimeThreshold, 0.48)
+        XCTAssertEqual(reconstructed.parameters.dragDistanceThreshold, MouseGestureMappingPopoverController.dragDistanceSliderMaximum)
+        XCTAssertEqual(reconstructed.parameters.scrollActivationThreshold, 7)
+        XCTAssertEqual(reconstructed.parameters.scrollRepeatThreshold, 11)
+    }
+
+    func testMouseGestureButtonMapping_dragDistanceSliderExtremesRoundTripOnGeneratedDragBindings() throws {
+        let trigger = recordedMouse(code: 2)
+        for threshold in [
+            MouseGestureMappingPopoverController.dragDistanceSliderMinimum,
+            MouseGestureMappingPopoverController.dragDistanceSliderMaximum
+        ] {
+            var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-drag-\(threshold)")
+            parameters.dragDistanceThreshold = threshold
+            let mapping = MouseGestureButtonMapping(
+                triggerEvent: trigger,
+                mappingID: "mapping-drag-\(threshold)",
+                parameters: parameters,
+                actions: [
+                    .dragLeft: MouseGestureMappingAction(systemShortcutName: "moveSpaceLeft"),
+                    .dragRight: MouseGestureMappingAction(systemShortcutName: "moveSpaceRight")
+                ]
+            )
+
+            let encoded = try JSONEncoder().encode(mapping.applying(to: []))
+            let decoded = try JSONDecoder().decode([ButtonBinding].self, from: encoded)
+            let reconstructed = MouseGestureButtonMapping.reconstruct(triggerEvent: trigger, from: decoded)
+            let dragBindings = decoded.filter { [.holdDragLeft, .holdDragRight].contains($0.effectiveGestureType) }
+
+            XCTAssertEqual(dragBindings.count, 2)
+            XCTAssertTrue(dragBindings.allSatisfy { $0.gestureParameters?.dragDistanceThreshold == threshold })
+            XCTAssertEqual(reconstructed.parameters.dragDistanceThreshold, threshold)
+        }
     }
 
     func testMouseGestureButtonMapping_horizontalDirectionalPersistsHorizontalScrollOnly() {
@@ -593,21 +665,25 @@ final class ButtonBindingTests: XCTestCase {
     func testMouseGestureMappingPopover_sliderHelpTextCoversPrimaryAndAdvancedSettings() {
         let click = MouseGestureMappingPopoverController.sliderSpec(for: .clickTime)
         XCTAssertEqual(click.title, "Click time threshold")
-        XCTAssertTrue(click.tooltip.contains("Maximum press duration"))
+        XCTAssertTrue(click.tooltip.contains("before becoming a Hold gesture"))
+        XCTAssertTrue(click.tooltip.contains("slower clicks become holds"))
         XCTAssertEqual(click.leadingHint, "Shorter")
         XCTAssertEqual(click.trailingHint, "Longer")
 
         let drag = MouseGestureMappingPopoverController.sliderSpec(for: .dragDistance)
         XCTAssertTrue(drag.tooltip.contains("Pointer distance required"))
+        XCTAssertTrue(drag.tooltip.contains("higher values require dragging farther"))
         XCTAssertEqual(drag.leadingHint, "More sensitive")
         XCTAssertEqual(drag.trailingHint, "Less sensitive")
 
         let scrollActivation = MouseGestureMappingPopoverController.sliderSpec(for: .scrollActivation)
         XCTAssertTrue(scrollActivation.tooltip.contains("first Hold + Scroll action"))
+        XCTAssertTrue(scrollActivation.tooltip.contains("Lower values trigger with less scrolling"))
         XCTAssertEqual(scrollActivation.trailingHint, "More deliberate")
 
         let scrollRepeat = MouseGestureMappingPopoverController.sliderSpec(for: .scrollRepeat)
         XCTAssertTrue(scrollRepeat.tooltip.contains("repeating scroll action runs again"))
+        XCTAssertTrue(scrollRepeat.tooltip.contains("Releasing the button stops the repeat"))
         XCTAssertEqual(scrollRepeat.leadingHint, "Faster repeat")
         XCTAssertEqual(scrollRepeat.trailingHint, "Slower repeat")
 

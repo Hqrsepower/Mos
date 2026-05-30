@@ -106,6 +106,20 @@ struct MouseGestureParameters: Codable, Equatable {
         self.actionFiringMode = actionFiringMode
         self.mappingID = mappingID
     }
+
+    mutating func applyNonNilValues(from other: MouseGestureParameters) {
+        if let value = other.holdThreshold { holdThreshold = value }
+        if let value = other.clickTimeThreshold { clickTimeThreshold = value }
+        if let value = other.dragDistanceThreshold { dragDistanceThreshold = value }
+        if let value = other.directionLockThreshold { directionLockThreshold = value }
+        if let value = other.scrollActivationThreshold { scrollActivationThreshold = value }
+        if let value = other.scrollRepeatThreshold { scrollRepeatThreshold = value }
+        if let value = other.scrollCooldown { scrollCooldown = value }
+        if let value = other.scrollInterpretationMode { scrollInterpretationMode = value }
+        if let value = other.dragInterpretationMode { dragInterpretationMode = value }
+        if let value = other.actionFiringMode { actionFiringMode = value }
+        if let value = other.mappingID { mappingID = value }
+    }
 }
 
 struct MouseGestureThresholds: Equatable {
@@ -250,12 +264,17 @@ struct MouseGestureButtonMapping: Equatable {
     }
 
     static func reconstruct(triggerEvent: RecordedEvent, from bindings: [ButtonBinding]) -> MouseGestureButtonMapping {
-        let related = bindings.filter { binding in
+        let sameTrigger = bindings.filter { binding in
+            samePhysicalTrigger(binding.triggerEvent, triggerEvent)
+        }
+        let related = sameTrigger.filter { binding in
             samePhysicalTrigger(binding.triggerEvent, triggerEvent) &&
                 MouseGestureMappingSlot.slot(for: binding.effectiveGestureType) != nil
         }
-        let mappingID = related.compactMap(\.gestureParameters?.mappingID).first ?? UUID().uuidString
-        let parameters = related.compactMap(\.gestureParameters).first ?? defaultParameters(mappingID: mappingID)
+        let mappingID = related.compactMap(\.gestureParameters?.mappingID).first ??
+            sameTrigger.compactMap(\.gestureParameters?.mappingID).first ??
+            UUID().uuidString
+        let parameters = mergedParameters(from: sameTrigger, mappingID: mappingID)
         var actions: [MouseGestureMappingSlot: MouseGestureMappingAction] = [:]
 
         for binding in related {
@@ -288,9 +307,16 @@ struct MouseGestureButtonMapping: Equatable {
             .holdDragLeft, .holdDragRight, .holdDragUp, .holdDragDown,
             .holdScrollUp, .holdScrollDown, .holdScrollLeft, .holdScrollRight,
         ]
-        var result = existing.filter { binding in
-            !(Self.samePhysicalTrigger(binding.triggerEvent, triggerEvent) &&
-              removeGestures.contains(binding.effectiveGestureType))
+        var mappingParameters = parameters
+        mappingParameters.mappingID = mappingID
+        var result = existing.compactMap { binding -> ButtonBinding? in
+            guard Self.samePhysicalTrigger(binding.triggerEvent, triggerEvent) else {
+                return binding
+            }
+            guard !removeGestures.contains(binding.effectiveGestureType) else {
+                return nil
+            }
+            return binding.withGestureParameters(mappingParameters)
         }
 
         let createdAt = Date()
@@ -309,6 +335,23 @@ struct MouseGestureButtonMapping: Equatable {
             }
         }
         return result
+    }
+
+    private static func mergedParameters(
+        from bindings: [ButtonBinding],
+        mappingID: String
+    ) -> MouseGestureParameters {
+        var merged = defaultParameters(mappingID: mappingID)
+        let candidates = bindings
+            .compactMap(\.gestureParameters)
+            .sorted { lhs, rhs in
+                (lhs.mappingID == mappingID ? 1 : 0) < (rhs.mappingID == mappingID ? 1 : 0)
+            }
+        for parameters in candidates {
+            merged.applyNonNilValues(from: parameters)
+        }
+        merged.mappingID = mappingID
+        return merged
     }
 
     private func shouldPersist(slot: MouseGestureMappingSlot) -> Bool {
@@ -1040,20 +1083,26 @@ final class MouseGestureRecognizer {
 
             case .repeatByThreshold:
                 let accumulated = (session.scrollAccumulators[key] ?? 0.0) + magnitude
-                guard accumulated >= activationThreshold else {
-                    session.scrollAccumulators[key] = accumulated
-                    continue
-                }
                 if let cooldownDeadline = session.scrollCooldownDeadlines[key],
                    timestamp < cooldownDeadline {
                     return [.consume]
                 }
                 let repeatThreshold = scrollRepeatThreshold(for: configuration)
-                let steps = min(Int(accumulated / repeatThreshold), 8)
-                session.scrollAccumulators[key] = accumulated - (Double(steps) * repeatThreshold)
+                let hasActivated = session.firedScrollMappings.contains(key)
+                let requiredThreshold = hasActivated ? repeatThreshold : activationThreshold
+                guard accumulated >= requiredThreshold else {
+                    session.scrollAccumulators[key] = accumulated
+                    continue
+                }
+                let overflow = accumulated - requiredThreshold
+                let repeatSteps = hasActivated ? Int(accumulated / repeatThreshold) : Int(overflow / repeatThreshold) + 1
+                let steps = min(repeatSteps, 8)
+                let consumed = hasActivated ? Double(steps) * repeatThreshold : activationThreshold + (Double(steps - 1) * repeatThreshold)
+                session.scrollAccumulators[key] = accumulated - consumed
                 guard steps > 0 else {
                     return []
                 }
+                session.firedScrollMappings.insert(key)
                 if let cooldown = configuration.parameters?.scrollCooldown, cooldown > 0 {
                     session.scrollCooldownDeadlines[key] = timestamp + cooldown
                 }

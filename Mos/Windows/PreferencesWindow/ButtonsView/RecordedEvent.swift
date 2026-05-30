@@ -381,6 +381,30 @@ struct ButtonBinding: Codable, Equatable {
         )
     }
 
+    func withGestureParameters(_ gestureParameters: MouseGestureParameters?) -> ButtonBinding {
+        if let payload = openTarget {
+            return ButtonBinding(
+                id: id,
+                triggerEvent: triggerEvent,
+                openTarget: payload,
+                isEnabled: isEnabled,
+                createdAt: createdAt,
+                gestureType: gestureType,
+                gestureParameters: gestureParameters
+            )
+        }
+
+        return ButtonBinding(
+            id: id,
+            triggerEvent: triggerEvent,
+            systemShortcutName: systemShortcutName,
+            isEnabled: isEnabled,
+            createdAt: createdAt,
+            gestureType: gestureType,
+            gestureParameters: gestureParameters
+        )
+    }
+
     // MARK: - Decode-time 一致性校验 (UI 与 executor 必须看到同一个真相)
     //
     // 不变量: systemShortcutName == openTargetSentinel ⇔ openTarget != nil

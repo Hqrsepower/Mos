@@ -749,6 +749,9 @@ final class MouseGestureCapturePopoverController: NSObject, NSPopoverDelegate {
 }
 
 final class MouseGestureMappingPopoverController: NSObject, NSPopoverDelegate {
+    static let dragDistanceSliderMinimum: Double = 4
+    static let dragDistanceSliderMaximum: Double = 240
+
     enum SliderKind: CaseIterable {
         case clickTime
         case dragDistance
@@ -776,7 +779,13 @@ final class MouseGestureMappingPopoverController: NSObject, NSPopoverDelegate {
     private let dragStack = NSStackView()
     private let scrollStack = NSStackView()
     private let clickSlider = NSSlider(value: 0.25, minValue: 0.08, maxValue: 0.60, target: nil, action: nil)
-    private let dragSlider = NSSlider(value: 12, minValue: 4, maxValue: 40, target: nil, action: nil)
+    private let dragSlider = NSSlider(
+        value: MouseGestureThresholds.default.dragDistanceThreshold,
+        minValue: MouseGestureMappingPopoverController.dragDistanceSliderMinimum,
+        maxValue: MouseGestureMappingPopoverController.dragDistanceSliderMaximum,
+        target: nil,
+        action: nil
+    )
     private let directionSlider = NSSlider(value: 6, minValue: 0, maxValue: 24, target: nil, action: nil)
     private let scrollActivationSlider = NSSlider(value: 1, minValue: 0.5, maxValue: 12, target: nil, action: nil)
     private let scrollRepeatSlider = NSSlider(value: 3, minValue: 1, maxValue: 24, target: nil, action: nil)
@@ -797,28 +806,28 @@ final class MouseGestureMappingPopoverController: NSObject, NSPopoverDelegate {
                 title: NSLocalizedString("Click time threshold", comment: "Gesture mapping click time setting"),
                 leadingHint: NSLocalizedString("Shorter", comment: "Gesture mapping slider low endpoint"),
                 trailingHint: NSLocalizedString("Longer", comment: "Gesture mapping slider high endpoint"),
-                tooltip: NSLocalizedString("Maximum press duration that still counts as a click. Longer presses become Hold gestures.", comment: "Gesture mapping click threshold help")
+                tooltip: NSLocalizedString("Defines how long a press can be held before becoming a Hold gesture. Longer values give more time to release and still count as a click; very short values make slower clicks become holds.", comment: "Gesture mapping click threshold help")
             )
         case .dragDistance:
             return SliderSpec(
                 title: NSLocalizedString("Drag distance threshold", comment: "Gesture mapping drag distance setting"),
                 leadingHint: NSLocalizedString("More sensitive", comment: "Gesture mapping slider low endpoint"),
                 trailingHint: NSLocalizedString("Less sensitive", comment: "Gesture mapping slider high endpoint"),
-                tooltip: NSLocalizedString("Pointer distance required before a held-button movement becomes a drag gesture. Higher values reduce accidental drag gestures.", comment: "Gesture mapping drag threshold help")
+                tooltip: NSLocalizedString("Pointer distance required before a held-button movement becomes a drag gesture. Lower values trigger with less movement; higher values require dragging farther.", comment: "Gesture mapping drag threshold help")
             )
         case .scrollActivation:
             return SliderSpec(
                 title: NSLocalizedString("Scroll activation threshold", comment: "Gesture mapping scroll activation setting"),
                 leadingHint: NSLocalizedString("More sensitive", comment: "Gesture mapping slider low endpoint"),
                 trailingHint: NSLocalizedString("More deliberate", comment: "Gesture mapping slider high endpoint"),
-                tooltip: NSLocalizedString("Wheel movement required before the first Hold + Scroll action runs. Higher values require a more deliberate initial scroll.", comment: "Gesture mapping scroll activation help")
+                tooltip: NSLocalizedString("Wheel movement required before the first Hold + Scroll action runs. Lower values trigger with less scrolling; higher values require a more deliberate scroll.", comment: "Gesture mapping scroll activation help")
             )
         case .scrollRepeat:
             return SliderSpec(
                 title: NSLocalizedString("Scroll action repeat threshold", comment: "Gesture mapping scroll repeat setting"),
                 leadingHint: NSLocalizedString("Faster repeat", comment: "Gesture mapping slider low endpoint"),
                 trailingHint: NSLocalizedString("Slower repeat", comment: "Gesture mapping slider high endpoint"),
-                tooltip: NSLocalizedString("Additional wheel movement required before a repeating scroll action runs again. Higher values reduce repeated-action frequency.", comment: "Gesture mapping scroll repeat help")
+                tooltip: NSLocalizedString("Additional wheel movement required before a repeating scroll action runs again while the button remains held. Releasing the button stops the repeat.", comment: "Gesture mapping scroll repeat help")
             )
         case .directionLock:
             return SliderSpec(
