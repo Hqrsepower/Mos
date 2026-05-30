@@ -291,6 +291,178 @@ final class ButtonBindingTests: XCTestCase {
         XCTAssertEqual(captured?.gestureType, .holdDragRight)
     }
 
+    func testMouseGestureButtonMapping_verticalDirectionalPersistsSharedParameters() {
+        let trigger = recordedMouse(code: 2)
+        var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-vertical")
+        parameters.holdThreshold = 0.12
+        parameters.dragDistanceThreshold = 18
+        parameters.directionLockThreshold = 7
+        parameters.scrollActivationThreshold = 2
+        parameters.scrollRepeatThreshold = 5
+        parameters.scrollInterpretationMode = .verticalDirectional
+        parameters.actionFiringMode = .repeatByThreshold
+        let mapping = MouseGestureButtonMapping(
+            triggerEvent: trigger,
+            mappingID: "mapping-vertical",
+            parameters: parameters,
+            actions: [
+                .dragLeft: MouseGestureMappingAction(systemShortcutName: "moveSpaceLeft"),
+                .scrollUp: MouseGestureMappingAction(systemShortcutName: "volumeUp"),
+                .scrollDown: MouseGestureMappingAction(systemShortcutName: "volumeDown"),
+                .scrollLeft: MouseGestureMappingAction(systemShortcutName: "previousTab")
+            ]
+        )
+
+        let bindings = mapping.applying(to: [binding(code: 4, gestureType: .singleClick, action: "missionControl")])
+
+        XCTAssertEqual(bindings.count, 4)
+        XCTAssertNotNil(bindings.first { $0.triggerEvent.code == 4 && $0.effectiveGestureType == .singleClick })
+        let mapped = bindings.filter { $0.triggerEvent.code == 2 }
+        XCTAssertEqual(Set(mapped.map(\.effectiveGestureType)), [.holdDragLeft, .holdScrollUp, .holdScrollDown])
+        XCTAssertTrue(mapped.allSatisfy { $0.gestureParameters?.mappingID == "mapping-vertical" })
+        XCTAssertTrue(mapped.allSatisfy { $0.gestureParameters?.actionFiringMode == .repeatByThreshold })
+        XCTAssertTrue(mapped.allSatisfy { $0.gestureParameters?.scrollRepeatThreshold == 5 })
+        XCTAssertNil(mapped.first { $0.effectiveGestureType == .holdScrollLeft })
+    }
+
+    func testMouseGestureButtonMapping_horizontalDirectionalPersistsHorizontalScrollOnly() {
+        let trigger = recordedMouse(code: 2)
+        var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-horizontal")
+        parameters.scrollInterpretationMode = .horizontalDirectional
+        let mapping = MouseGestureButtonMapping(
+            triggerEvent: trigger,
+            mappingID: "mapping-horizontal",
+            parameters: parameters,
+            actions: [
+                .scrollUp: MouseGestureMappingAction(systemShortcutName: "volumeUp"),
+                .scrollLeft: MouseGestureMappingAction(systemShortcutName: "previousTab"),
+                .scrollRight: MouseGestureMappingAction(systemShortcutName: "nextTab")
+            ]
+        )
+
+        let bindings = mapping.applying(to: [])
+
+        XCTAssertEqual(Set(bindings.map(\.effectiveGestureType)), [.holdScrollLeft, .holdScrollRight])
+        XCTAssertEqual(Set(bindings.compactMap(\.gestureParameters?.mappingID)), ["mapping-horizontal"])
+    }
+
+    func testMouseGestureButtonMapping_anyDirectionPersistsFourDirectionalBindingsWithSharedAction() {
+        let trigger = recordedMouse(code: 3)
+        var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-any")
+        parameters.scrollInterpretationMode = .anyDirection
+        parameters.actionFiringMode = .oncePerHold
+        let mapping = MouseGestureButtonMapping(
+            triggerEvent: trigger,
+            mappingID: "mapping-any",
+            parameters: parameters,
+            actions: [
+                .scrollAny: MouseGestureMappingAction(systemShortcutName: "missionControl"),
+                .scrollUp: MouseGestureMappingAction(systemShortcutName: "volumeUp")
+            ]
+        )
+
+        let bindings = mapping.applying(to: [])
+
+        XCTAssertEqual(bindings.count, 4)
+        XCTAssertEqual(Set(bindings.map(\.effectiveGestureType)), [.holdScrollUp, .holdScrollDown, .holdScrollLeft, .holdScrollRight])
+        XCTAssertTrue(bindings.allSatisfy { $0.systemShortcutName == "missionControl" })
+        XCTAssertTrue(bindings.allSatisfy { $0.gestureParameters?.mappingID == "mapping-any" })
+        XCTAssertTrue(bindings.allSatisfy { $0.gestureParameters?.scrollInterpretationMode == .anyDirection })
+        XCTAssertTrue(bindings.allSatisfy { $0.gestureParameters?.actionFiringMode == .oncePerHold })
+    }
+
+    func testMouseGestureButtonMapping_reconstructsExistingGroupedBindings() {
+        let trigger = recordedMouse(code: 3)
+        var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "mapping-existing")
+        parameters.scrollInterpretationMode = .anyDirection
+        let existing = [
+            ButtonBinding(
+                triggerEvent: trigger,
+                systemShortcutName: "missionControl",
+                isEnabled: true,
+                gestureType: MouseGestureType.holdScrollUp,
+                gestureParameters: parameters
+            ),
+            ButtonBinding(
+                triggerEvent: trigger,
+                systemShortcutName: "missionControl",
+                isEnabled: true,
+                gestureType: MouseGestureType.holdScrollRight,
+                gestureParameters: parameters
+            ),
+            ButtonBinding(
+                triggerEvent: trigger,
+                systemShortcutName: "moveSpaceLeft",
+                isEnabled: true,
+                gestureType: MouseGestureType.holdDragLeft,
+                gestureParameters: parameters
+            )
+        ]
+
+        let mapping = MouseGestureButtonMapping.reconstruct(triggerEvent: trigger, from: existing)
+
+        XCTAssertEqual(mapping.mappingID, "mapping-existing")
+        XCTAssertEqual(mapping.parameters.scrollInterpretationMode, .anyDirection)
+        XCTAssertEqual(mapping.actions[.scrollAny]?.systemShortcutName, "missionControl")
+        XCTAssertEqual(mapping.actions[.dragLeft]?.systemShortcutName, "moveSpaceLeft")
+    }
+
+    func testMouseGestureButtonMapping_editReplacesOnlyMatchingGestureMappings() {
+        let trigger = recordedMouse(code: 2)
+        let otherTrigger = recordedMouse(code: 4)
+        let legacyClick = binding(code: 2, gestureType: .singleClick, action: "showDesktop")
+        let oldScroll = binding(code: 2, gestureType: .holdScrollUp, action: "volumeUp")
+        let unrelatedScroll = ButtonBinding(
+            triggerEvent: otherTrigger,
+            systemShortcutName: "volumeDown",
+            isEnabled: true,
+            gestureType: MouseGestureType.holdScrollDown,
+            gestureParameters: MouseGestureButtonMapping.defaultParameters(mappingID: "other")
+        )
+        var parameters = MouseGestureButtonMapping.defaultParameters(mappingID: "replacement")
+        parameters.scrollInterpretationMode = .verticalDirectional
+        let mapping = MouseGestureButtonMapping(
+            triggerEvent: trigger,
+            mappingID: "replacement",
+            parameters: parameters,
+            actions: [.scrollDown: MouseGestureMappingAction(systemShortcutName: "nextTrack")]
+        )
+
+        let bindings = mapping.applying(to: [legacyClick, oldScroll, unrelatedScroll])
+
+        XCTAssertNotNil(bindings.first { $0.triggerEvent.code == 2 && $0.effectiveGestureType == .singleClick })
+        XCTAssertNotNil(bindings.first { $0.triggerEvent.code == 4 && $0.effectiveGestureType == .holdScrollDown })
+        XCTAssertNil(bindings.first { $0.triggerEvent.code == 2 && $0.effectiveGestureType == .holdScrollUp })
+        let replacement = bindings.first { $0.triggerEvent.code == 2 && $0.effectiveGestureType == .holdScrollDown }
+        XCTAssertEqual(replacement?.systemShortcutName, "nextTrack")
+        XCTAssertEqual(replacement?.gestureParameters?.mappingID, "replacement")
+    }
+
+    func testMouseGestureButtonMapping_keepsModifierAndDeviceSpecificMappingsSeparate() {
+        let deviceA = DeviceFilter(vendorId: 1, productId: 2)
+        let deviceB = DeviceFilter(vendorId: 1, productId: 3)
+        let triggerA = recordedMouse(code: 2, modifiers: UInt(CGEventFlags.maskShift.rawValue), deviceFilter: deviceA)
+        let triggerB = recordedMouse(code: 2, modifiers: 0, deviceFilter: deviceB)
+        let existingB = ButtonBinding(
+            triggerEvent: triggerB,
+            systemShortcutName: "volumeDown",
+            isEnabled: true,
+            gestureType: MouseGestureType.holdScrollDown,
+            gestureParameters: MouseGestureButtonMapping.defaultParameters(mappingID: "device-b")
+        )
+        let mapping = MouseGestureButtonMapping(
+            triggerEvent: triggerA,
+            mappingID: "device-a",
+            actions: [.scrollUp: MouseGestureMappingAction(systemShortcutName: "volumeUp")]
+        )
+
+        let bindings = mapping.applying(to: [existingB])
+
+        XCTAssertEqual(bindings.count, 2)
+        XCTAssertNotNil(bindings.first { $0.triggerEvent.deviceFilter == deviceA && $0.triggerEvent.modifiers == UInt(CGEventFlags.maskShift.rawValue) })
+        XCTAssertNotNil(bindings.first { $0.triggerEvent.deviceFilter == deviceB && $0.triggerEvent.modifiers == 0 })
+    }
+
     func testMouseGestureCaptureRecorder_diagonalDragWaitsForDirectionLock() {
         let captured = capture(mode: .holdDrag, inputs: [
             .buttonDown(mouseEvent(phase: .down), timestamp: 1.0),

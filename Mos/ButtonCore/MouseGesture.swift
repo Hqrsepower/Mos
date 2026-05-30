@@ -118,6 +118,205 @@ struct MouseGestureBindingConfiguration: Equatable {
     let parameters: MouseGestureParameters?
 }
 
+enum MouseGestureMappingSlot: String, CaseIterable, Equatable {
+    case dragLeft
+    case dragRight
+    case dragUp
+    case dragDown
+    case scrollUp
+    case scrollDown
+    case scrollLeft
+    case scrollRight
+    case scrollAny
+
+    var gestureType: MouseGestureType {
+        switch self {
+        case .dragLeft: return .holdDragLeft
+        case .dragRight: return .holdDragRight
+        case .dragUp: return .holdDragUp
+        case .dragDown: return .holdDragDown
+        case .scrollUp, .scrollAny: return .holdScrollUp
+        case .scrollDown: return .holdScrollDown
+        case .scrollLeft: return .holdScrollLeft
+        case .scrollRight: return .holdScrollRight
+        }
+    }
+
+    static func slot(for gestureType: MouseGestureType) -> MouseGestureMappingSlot? {
+        switch gestureType {
+        case .holdDragLeft: return .dragLeft
+        case .holdDragRight: return .dragRight
+        case .holdDragUp: return .dragUp
+        case .holdDragDown: return .dragDown
+        case .holdScrollUp: return .scrollUp
+        case .holdScrollDown: return .scrollDown
+        case .holdScrollLeft: return .scrollLeft
+        case .holdScrollRight: return .scrollRight
+        default: return nil
+        }
+    }
+
+    var isDrag: Bool {
+        switch self {
+        case .dragLeft, .dragRight, .dragUp, .dragDown:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+struct MouseGestureMappingAction: Equatable {
+    var systemShortcutName: String
+    var openTarget: OpenTargetPayload?
+
+    static let unbound = MouseGestureMappingAction(systemShortcutName: "", openTarget: nil)
+
+    var isBound: Bool {
+        openTarget != nil || !systemShortcutName.isEmpty
+    }
+
+    init(systemShortcutName: String = "", openTarget: OpenTargetPayload? = nil) {
+        self.systemShortcutName = systemShortcutName
+        self.openTarget = openTarget
+    }
+}
+
+struct MouseGestureButtonMapping: Equatable {
+    var triggerEvent: RecordedEvent
+    var mappingID: String
+    var parameters: MouseGestureParameters
+    var actions: [MouseGestureMappingSlot: MouseGestureMappingAction]
+
+    static func defaultParameters(mappingID: String = UUID().uuidString) -> MouseGestureParameters {
+        MouseGestureParameters(
+            holdThreshold: MouseGestureThresholds.default.holdThreshold,
+            dragDistanceThreshold: MouseGestureThresholds.default.dragDistanceThreshold,
+            directionLockThreshold: MouseGestureThresholds.default.directionLockThreshold,
+            scrollActivationThreshold: MouseGestureThresholds.default.scrollActivationThreshold,
+            scrollRepeatThreshold: 3.0,
+            scrollCooldown: nil,
+            scrollInterpretationMode: .verticalDirectional,
+            actionFiringMode: .oncePerHold,
+            mappingID: mappingID
+        )
+    }
+
+    init(
+        triggerEvent: RecordedEvent,
+        mappingID: String = UUID().uuidString,
+        parameters: MouseGestureParameters? = nil,
+        actions: [MouseGestureMappingSlot: MouseGestureMappingAction] = [:]
+    ) {
+        self.triggerEvent = triggerEvent
+        self.mappingID = mappingID
+        var resolvedParameters = parameters ?? Self.defaultParameters(mappingID: mappingID)
+        resolvedParameters.mappingID = mappingID
+        self.parameters = resolvedParameters
+        self.actions = actions
+    }
+
+    static func reconstruct(triggerEvent: RecordedEvent, from bindings: [ButtonBinding]) -> MouseGestureButtonMapping {
+        let related = bindings.filter { binding in
+            samePhysicalTrigger(binding.triggerEvent, triggerEvent) &&
+                MouseGestureMappingSlot.slot(for: binding.effectiveGestureType) != nil
+        }
+        let mappingID = related.compactMap(\.gestureParameters?.mappingID).first ?? UUID().uuidString
+        let parameters = related.compactMap(\.gestureParameters).first ?? defaultParameters(mappingID: mappingID)
+        var actions: [MouseGestureMappingSlot: MouseGestureMappingAction] = [:]
+
+        for binding in related {
+            guard let slot = MouseGestureMappingSlot.slot(for: binding.effectiveGestureType) else { continue }
+            let action = MouseGestureMappingAction(
+                systemShortcutName: binding.systemShortcutName,
+                openTarget: binding.openTarget
+            )
+            actions[slot] = action
+            if !slot.isDrag,
+               binding.gestureParameters?.scrollInterpretationMode == .anyDirection {
+                actions[.scrollAny] = action
+            }
+        }
+
+        return MouseGestureButtonMapping(
+            triggerEvent: triggerEvent,
+            mappingID: mappingID,
+            parameters: parameters,
+            actions: actions
+        )
+    }
+
+    func applying(to existing: [ButtonBinding]) -> [ButtonBinding] {
+        let removeGestures: Set<MouseGestureType> = [
+            .holdDragLeft, .holdDragRight, .holdDragUp, .holdDragDown,
+            .holdScrollUp, .holdScrollDown, .holdScrollLeft, .holdScrollRight,
+        ]
+        var result = existing.filter { binding in
+            !(Self.samePhysicalTrigger(binding.triggerEvent, triggerEvent) &&
+              removeGestures.contains(binding.effectiveGestureType))
+        }
+
+        let createdAt = Date()
+        for (slot, action) in actions where action.isBound {
+            guard shouldPersist(slot: slot) else { continue }
+            if slot == .scrollAny {
+                for gestureType in [MouseGestureType.holdScrollUp, .holdScrollDown, .holdScrollLeft, .holdScrollRight] {
+                    result.append(binding(gestureType: gestureType, action: action, createdAt: createdAt))
+                }
+            } else {
+                result.append(binding(gestureType: slot.gestureType, action: action, createdAt: createdAt))
+            }
+        }
+        return result
+    }
+
+    private func shouldPersist(slot: MouseGestureMappingSlot) -> Bool {
+        guard !slot.isDrag else { return true }
+        switch parameters.scrollInterpretationMode ?? .verticalDirectional {
+        case .verticalDirectional:
+            return slot == .scrollUp || slot == .scrollDown
+        case .horizontalDirectional:
+            return slot == .scrollLeft || slot == .scrollRight
+        case .anyDirection:
+            return slot == .scrollAny
+        }
+    }
+
+    private func binding(
+        gestureType: MouseGestureType,
+        action: MouseGestureMappingAction,
+        createdAt: Date
+    ) -> ButtonBinding {
+        var bindingParameters = parameters
+        bindingParameters.mappingID = mappingID
+        if let payload = action.openTarget {
+            return ButtonBinding(
+                triggerEvent: triggerEvent,
+                openTarget: payload,
+                isEnabled: true,
+                createdAt: createdAt,
+                gestureType: gestureType,
+                gestureParameters: bindingParameters
+            )
+        }
+        return ButtonBinding(
+            triggerEvent: triggerEvent,
+            systemShortcutName: action.systemShortcutName,
+            isEnabled: true,
+            createdAt: createdAt,
+            gestureType: gestureType,
+            gestureParameters: bindingParameters
+        )
+    }
+
+    static func samePhysicalTrigger(_ lhs: RecordedEvent, _ rhs: RecordedEvent) -> Bool {
+        lhs.type == rhs.type &&
+            lhs.code == rhs.code &&
+            lhs.modifiers == rhs.modifiers &&
+            lhs.deviceFilter == rhs.deviceFilter
+    }
+}
+
 struct MouseGestureTriggerKey: Hashable {
     let type: EventType
     let code: UInt16

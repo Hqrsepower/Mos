@@ -43,6 +43,8 @@ class PreferencesButtonsViewController: NSViewController {
     // Logi HID 活动指示器 (底部右下角 spinner, 仅与 UI 呈现相关, 不参与业务逻辑判定)
     @IBOutlet weak var activityIndicator: NSProgressIndicator!
     private var latencyWarningLabel: NSTextField?
+    private var advancedMappingButton: NSButton?
+    private var advancedMappingPopover: MouseGestureMappingPopoverController?
 
     // MARK: - Activity Indicator State (UI-only)
     /// 最短可见时长 (秒): 防止快速结束的查询让 spinner 只闪一下造成困惑.
@@ -75,6 +77,7 @@ class PreferencesButtonsViewController: NSViewController {
         tableView.dataSource = self
         // 读取设置
         loadOptionsToView()
+        setupAdvancedMappingButton()
         setupLatencyWarningLabel()
         updateLatencyWarning()
         // 指示器: tooltip + 订阅 Manager 活动状态变化通知
@@ -155,6 +158,7 @@ extension PreferencesButtonsViewController {
     // 更新删除按钮状态
     func updateDelButtonState() {
         delButton.isEnabled = isBindingEditingEnabled && tableView.selectedRow != -1
+        advancedMappingButton?.isEnabled = isBindingEditingEnabled && selectedMouseTriggerEvent() != nil
     }
 
     // 设置录制按钮回调
@@ -388,6 +392,26 @@ extension PreferencesButtonsViewController {
         latencyWarningLabel?.isHidden = !ButtonBindingLatencyWarning.hasSingleClickLatency(in: buttonBindings)
     }
 
+    private func setupAdvancedMappingButton() {
+        guard advancedMappingButton == nil else { return }
+        let button = NSButton(
+            title: NSLocalizedString("Advanced…", comment: "Open advanced mouse gesture mapping editor"),
+            target: self,
+            action: #selector(openAdvancedMappingEditor(_:))
+        )
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        tableFoot.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.leadingAnchor.constraint(equalTo: delButton.trailingAnchor, constant: 8),
+            button.centerYAnchor.constraint(equalTo: delButton.centerYAnchor),
+        ])
+        advancedMappingButton = button
+        updateDelButtonState()
+    }
+
     private func setupLatencyWarningLabel() {
         guard latencyWarningLabel == nil else { return }
         let label = NSTextField(wrappingLabelWithString: NSLocalizedString("Single-click actions may be delayed slightly while Mos waits to see whether a second click occurs.", comment: "Mouse gesture single/double click latency warning"))
@@ -397,11 +421,40 @@ extension PreferencesButtonsViewController {
         label.isHidden = true
         tableFoot.addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: addButton.trailingAnchor, constant: 12),
+            label.leadingAnchor.constraint(equalTo: (advancedMappingButton ?? addButton).trailingAnchor, constant: 12),
             label.trailingAnchor.constraint(lessThanOrEqualTo: tableFoot.trailingAnchor, constant: -8),
             label.centerYAnchor.constraint(equalTo: addButton.centerYAnchor),
         ])
         latencyWarningLabel = label
+    }
+
+    private func selectedMouseTriggerEvent() -> RecordedEvent? {
+        guard tableView.selectedRow >= 0,
+              tableView.selectedRow < buttonBindings.count else { return nil }
+        let trigger = buttonBindings[tableView.selectedRow].triggerEvent
+        guard trigger.type == .mouse else { return nil }
+        return trigger
+    }
+
+    @objc private func openAdvancedMappingEditor(_ sender: NSButton) {
+        guard let trigger = selectedMouseTriggerEvent(),
+              isBindingEditingEnabled else { return }
+        let mapping = MouseGestureButtonMapping.reconstruct(triggerEvent: trigger, from: buttonBindings)
+        let popover = MouseGestureMappingPopoverController(mapping: mapping)
+        advancedMappingPopover = popover
+        popover.onCommit = { [weak self] mapping in
+            guard let self = self else { return }
+            self.buttonBindings = mapping.applying(to: self.buttonBindings)
+            self.tableView.reloadData()
+            self.toggleNoDataHint()
+            self.syncViewWithOptions()
+            self.updateDelButtonState()
+            self.advancedMappingPopover = nil
+        }
+        popover.onCancel = { [weak self] in
+            self?.advancedMappingPopover = nil
+        }
+        popover.show(at: sender)
     }
 
     private func presentOpenTargetPopover(forBindingID id: UUID) {
@@ -709,6 +762,399 @@ final class MouseGestureCapturePopoverController: NSObject, NSPopoverDelegate {
         guard let captured else { return }
         didComplete = true
         onCommit?(captured)
+        popover.performClose(nil)
+    }
+}
+
+final class MouseGestureMappingPopoverController: NSObject, NSPopoverDelegate {
+    var onCommit: ((MouseGestureButtonMapping) -> Void)?
+    var onCancel: (() -> Void)?
+
+    private let popover = NSPopover()
+    private var mapping: MouseGestureButtonMapping
+    private var actionPopUps: [MouseGestureMappingSlot: NSPopUpButton] = [:]
+    private let scrollModePopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let firingModePopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let dragStack = NSStackView()
+    private let scrollStack = NSStackView()
+    private let holdSlider = NSSlider(value: 0.35, minValue: 0.10, maxValue: 0.80, target: nil, action: nil)
+    private let dragSlider = NSSlider(value: 12, minValue: 4, maxValue: 40, target: nil, action: nil)
+    private let directionSlider = NSSlider(value: 6, minValue: 0, maxValue: 24, target: nil, action: nil)
+    private let scrollActivationSlider = NSSlider(value: 1, minValue: 0.5, maxValue: 12, target: nil, action: nil)
+    private let scrollRepeatSlider = NSSlider(value: 3, minValue: 1, maxValue: 24, target: nil, action: nil)
+    private var didComplete = false
+    private var didManuallyChangeFiringMode = false
+
+    init(mapping: MouseGestureButtonMapping) {
+        self.mapping = mapping
+        super.init()
+    }
+
+    func show(at sourceView: NSView) {
+        popover.delegate = self
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = buildContentViewController()
+        popover.show(relativeTo: sourceView.bounds, of: sourceView, preferredEdge: .maxY)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if !didComplete {
+            onCancel?()
+        }
+    }
+
+    private func buildContentViewController() -> NSViewController {
+        let controller = NSViewController()
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let title = NSTextField(labelWithString: String(
+            format: NSLocalizedString("%@ Mapping", comment: "Mouse gesture mapping editor title"),
+            mouseButtonName(for: mapping.triggerEvent)
+        ))
+        title.font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(title)
+
+        let sensitivity = NSStackView()
+        sensitivity.orientation = .vertical
+        sensitivity.spacing = 8
+        sensitivity.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(sensitivity)
+        configureSliders()
+        sensitivity.addArrangedSubview(sliderRow(
+            title: NSLocalizedString("Hold delay", comment: "Gesture mapping hold delay setting"),
+            slider: holdSlider,
+            help: NSLocalizedString("Faster activation ↔ Slower activation", comment: "Gesture mapping slider hint")
+        ))
+        sensitivity.addArrangedSubview(sliderRow(
+            title: NSLocalizedString("Drag distance", comment: "Gesture mapping drag distance setting"),
+            slider: dragSlider,
+            help: NSLocalizedString("More sensitive ↔ Less sensitive", comment: "Gesture mapping slider hint")
+        ))
+        sensitivity.addArrangedSubview(sliderRow(
+            title: NSLocalizedString("Direction lock", comment: "Gesture mapping direction lock setting"),
+            slider: directionSlider,
+            help: NSLocalizedString("Flexible ↔ Strict direction lock", comment: "Gesture mapping slider hint")
+        ))
+        sensitivity.addArrangedSubview(sliderRow(
+            title: NSLocalizedString("Scroll activation", comment: "Gesture mapping scroll activation setting"),
+            slider: scrollActivationSlider,
+            help: NSLocalizedString("More sensitive ↔ Less sensitive", comment: "Gesture mapping slider hint")
+        ))
+        sensitivity.addArrangedSubview(sliderRow(
+            title: NSLocalizedString("Scroll repeat distance", comment: "Gesture mapping scroll repeat setting"),
+            slider: scrollRepeatSlider,
+            help: NSLocalizedString("Smaller steps ↔ Larger steps", comment: "Gesture mapping slider hint")
+        ))
+
+        let dragTitle = sectionTitle(NSLocalizedString("Drag actions", comment: "Gesture mapping drag actions section"))
+        container.addSubview(dragTitle)
+        dragStack.orientation = .vertical
+        dragStack.spacing = 6
+        dragStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(dragStack)
+        for slot in [MouseGestureMappingSlot.dragLeft, .dragRight, .dragUp, .dragDown] {
+            dragStack.addArrangedSubview(actionRow(slot: slot, label: label(for: slot)))
+        }
+
+        let scrollTitle = sectionTitle(NSLocalizedString("Scroll actions", comment: "Gesture mapping scroll actions section"))
+        container.addSubview(scrollTitle)
+        let modeRow = popupRow(
+            title: NSLocalizedString("Scroll mode", comment: "Gesture mapping scroll mode setting"),
+            popUp: scrollModePopUp
+        )
+        let firingRow = popupRow(
+            title: NSLocalizedString("Firing mode", comment: "Gesture mapping firing mode setting"),
+            popUp: firingModePopUp
+        )
+        modeRow.translatesAutoresizingMaskIntoConstraints = false
+        firingRow.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(modeRow)
+        container.addSubview(firingRow)
+
+        scrollStack.orientation = .vertical
+        scrollStack.spacing = 6
+        scrollStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(scrollStack)
+        configureModePopUps()
+        rebuildScrollActions()
+
+        let cancelButton = NSButton(title: NSLocalizedString("Cancel", comment: "Cancel gesture mapping editor"), target: self, action: #selector(cancel))
+        let saveButton = NSButton(title: NSLocalizedString("Save", comment: "Save gesture mapping editor"), target: self, action: #selector(save))
+        for button in [cancelButton, saveButton] {
+            button.bezelStyle = .rounded
+        }
+        let buttons = NSStackView(views: [cancelButton, saveButton])
+        buttons.orientation = .horizontal
+        buttons.spacing = 8
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(buttons)
+
+        NSLayoutConstraint.activate([
+            container.widthAnchor.constraint(equalToConstant: 520),
+            title.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
+            title.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            title.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+
+            sensitivity.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
+            sensitivity.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            sensitivity.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+
+            dragTitle.topAnchor.constraint(equalTo: sensitivity.bottomAnchor, constant: 14),
+            dragTitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            dragTitle.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+
+            dragStack.topAnchor.constraint(equalTo: dragTitle.bottomAnchor, constant: 8),
+            dragStack.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            dragStack.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+
+            scrollTitle.topAnchor.constraint(equalTo: dragStack.bottomAnchor, constant: 14),
+            scrollTitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            scrollTitle.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+
+            modeRow.topAnchor.constraint(equalTo: scrollTitle.bottomAnchor, constant: 8),
+            modeRow.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            modeRow.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+
+            firingRow.topAnchor.constraint(equalTo: modeRow.bottomAnchor, constant: 8),
+            firingRow.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            firingRow.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+
+            scrollStack.topAnchor.constraint(equalTo: firingRow.bottomAnchor, constant: 8),
+            scrollStack.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            scrollStack.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+
+            buttons.topAnchor.constraint(equalTo: scrollStack.bottomAnchor, constant: 14),
+            buttons.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+            buttons.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14),
+        ])
+
+        controller.view = container
+        return controller
+    }
+
+    private func configureSliders() {
+        holdSlider.doubleValue = mapping.parameters.holdThreshold ?? MouseGestureThresholds.default.holdThreshold
+        dragSlider.doubleValue = mapping.parameters.dragDistanceThreshold ?? MouseGestureThresholds.default.dragDistanceThreshold
+        directionSlider.doubleValue = mapping.parameters.directionLockThreshold ?? MouseGestureThresholds.default.directionLockThreshold
+        scrollActivationSlider.doubleValue = mapping.parameters.scrollActivationThreshold ?? MouseGestureThresholds.default.scrollActivationThreshold
+        scrollRepeatSlider.doubleValue = mapping.parameters.scrollRepeatThreshold ?? 3.0
+        for slider in [holdSlider, dragSlider, directionSlider, scrollActivationSlider, scrollRepeatSlider] {
+            slider.target = self
+            slider.action = #selector(sliderChanged(_:))
+        }
+    }
+
+    private func configureModePopUps() {
+        scrollModePopUp.removeAllItems()
+        let modes: [(String, MouseGestureScrollInterpretationMode)] = [
+            (NSLocalizedString("Vertical", comment: "Gesture mapping scroll mode"), .verticalDirectional),
+            (NSLocalizedString("Horizontal", comment: "Gesture mapping scroll mode"), .horizontalDirectional),
+            (NSLocalizedString("Any direction", comment: "Gesture mapping scroll mode"), .anyDirection),
+        ]
+        for mode in modes {
+            scrollModePopUp.addItem(withTitle: mode.0)
+            scrollModePopUp.lastItem?.representedObject = mode.1
+        }
+        selectRepresentedObject(mapping.parameters.scrollInterpretationMode ?? .verticalDirectional, in: scrollModePopUp)
+        scrollModePopUp.target = self
+        scrollModePopUp.action = #selector(scrollModeChanged(_:))
+
+        firingModePopUp.removeAllItems()
+        let firingModes: [(String, MouseGestureActionFiringMode)] = [
+            (NSLocalizedString("Once per hold", comment: "Gesture mapping action firing mode"), .oncePerHold),
+            (NSLocalizedString("Repeat by threshold", comment: "Gesture mapping action firing mode"), .repeatByThreshold),
+        ]
+        for mode in firingModes {
+            firingModePopUp.addItem(withTitle: mode.0)
+            firingModePopUp.lastItem?.representedObject = mode.1
+        }
+        selectRepresentedObject(mapping.parameters.actionFiringMode ?? .oncePerHold, in: firingModePopUp)
+        firingModePopUp.target = self
+        firingModePopUp.action = #selector(firingModeChanged(_:))
+    }
+
+    private func sliderRow(title: String, slider: NSSlider, help: String) -> NSView {
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        let helpLabel = NSTextField(labelWithString: help)
+        helpLabel.textColor = NSColor.secondaryLabelColor
+        helpLabel.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        helpLabel.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        let row = NSStackView(views: [titleLabel, slider, helpLabel])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        return row
+    }
+
+    private func popupRow(title: String, popUp: NSPopUpButton) -> NSStackView {
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        let row = NSStackView(views: [titleLabel, popUp])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        return row
+    }
+
+    private func actionRow(slot: MouseGestureMappingSlot, label: String) -> NSView {
+        let titleLabel = NSTextField(labelWithString: label)
+        titleLabel.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        let popUp = makeActionPopUp(slot: slot)
+        actionPopUps[slot] = popUp
+        let row = NSStackView(views: [titleLabel, popUp])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        return row
+    }
+
+    private func makeActionPopUp(slot: MouseGestureMappingSlot) -> NSPopUpButton {
+        let popUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        popUp.identifier = NSUserInterfaceItemIdentifier(rawValue: slot.rawValue)
+        popUp.removeAllItems()
+        popUp.addItem(withTitle: NSLocalizedString("Unbound", comment: "Gesture mapping unbound action"))
+        popUp.lastItem?.representedObject = ""
+        for name in SystemShortcut.allShortcutNames {
+            guard let shortcut = SystemShortcut.getShortcut(named: name),
+                  shortcut.isAvailable else { continue }
+            popUp.addItem(withTitle: shortcut.localizedName)
+            popUp.lastItem?.representedObject = shortcut.identifier
+        }
+        let current = mapping.actions[slot]?.systemShortcutName ?? ""
+        selectRepresentedObject(current, in: popUp)
+        popUp.target = self
+        popUp.action = #selector(actionChanged(_:))
+        return popUp
+    }
+
+    private func rebuildScrollActions() {
+        scrollStack.arrangedSubviews.forEach {
+            scrollStack.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        for key in [MouseGestureMappingSlot.scrollUp, .scrollDown, .scrollLeft, .scrollRight, .scrollAny] {
+            actionPopUps[key] = nil
+        }
+
+        switch mapping.parameters.scrollInterpretationMode ?? .verticalDirectional {
+        case .verticalDirectional:
+            scrollStack.addArrangedSubview(actionRow(slot: .scrollUp, label: label(for: .scrollUp)))
+            scrollStack.addArrangedSubview(actionRow(slot: .scrollDown, label: label(for: .scrollDown)))
+        case .horizontalDirectional:
+            scrollStack.addArrangedSubview(actionRow(slot: .scrollLeft, label: label(for: .scrollLeft)))
+            scrollStack.addArrangedSubview(actionRow(slot: .scrollRight, label: label(for: .scrollRight)))
+        case .anyDirection:
+            scrollStack.addArrangedSubview(actionRow(slot: .scrollAny, label: NSLocalizedString("Any", comment: "Any direction scroll action slot")))
+        }
+    }
+
+    private func sectionTitle(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        return label
+    }
+
+    private func label(for slot: MouseGestureMappingSlot) -> String {
+        switch slot {
+        case .dragLeft, .scrollLeft: return NSLocalizedString("Left", comment: "Gesture mapping direction label")
+        case .dragRight, .scrollRight: return NSLocalizedString("Right", comment: "Gesture mapping direction label")
+        case .dragUp, .scrollUp: return NSLocalizedString("Up", comment: "Gesture mapping direction label")
+        case .dragDown, .scrollDown: return NSLocalizedString("Down", comment: "Gesture mapping direction label")
+        case .scrollAny: return NSLocalizedString("Any", comment: "Any direction scroll action slot")
+        }
+    }
+
+    private func mouseButtonName(for triggerEvent: RecordedEvent) -> String {
+        guard triggerEvent.type == .mouse else {
+            return triggerEvent.displayComponents.joined(separator: " ")
+        }
+        switch triggerEvent.code {
+        case 2:
+            return NSLocalizedString("Middle Button", comment: "Mouse button label")
+        case 3:
+            return NSLocalizedString("Back Button", comment: "Mouse button label")
+        case 4:
+            return NSLocalizedString("Forward Button", comment: "Mouse button label")
+        default:
+            return String(
+                format: NSLocalizedString("Mouse Button %@", comment: "Mouse button label"),
+                "\(triggerEvent.code)"
+            )
+        }
+    }
+
+    private func selectRepresentedObject<T: Equatable>(_ value: T, in popUp: NSPopUpButton) {
+        for (index, item) in popUp.itemArray.enumerated() {
+            if item.representedObject as? T == value {
+                popUp.selectItem(at: index)
+                return
+            }
+        }
+    }
+
+    @objc private func sliderChanged(_ sender: NSSlider) {
+        mapping.parameters.holdThreshold = holdSlider.doubleValue
+        mapping.parameters.dragDistanceThreshold = dragSlider.doubleValue
+        mapping.parameters.directionLockThreshold = directionSlider.doubleValue
+        mapping.parameters.scrollActivationThreshold = scrollActivationSlider.doubleValue
+        mapping.parameters.scrollRepeatThreshold = scrollRepeatSlider.doubleValue
+        mapping.parameters.mappingID = mapping.mappingID
+    }
+
+    @objc private func scrollModeChanged(_ sender: NSPopUpButton) {
+        guard let mode = sender.selectedItem?.representedObject as? MouseGestureScrollInterpretationMode else { return }
+        mapping.parameters.scrollInterpretationMode = mode
+        if mode == .anyDirection,
+           mapping.actions[.scrollAny] == nil {
+            mapping.actions[.scrollAny] = mapping.actions[.scrollUp] ?? mapping.actions[.scrollDown] ?? mapping.actions[.scrollLeft] ?? mapping.actions[.scrollRight] ?? .unbound
+        }
+        rebuildScrollActions()
+    }
+
+    @objc private func firingModeChanged(_ sender: NSPopUpButton) {
+        guard let mode = sender.selectedItem?.representedObject as? MouseGestureActionFiringMode else { return }
+        didManuallyChangeFiringMode = true
+        mapping.parameters.actionFiringMode = mode
+    }
+
+    @objc private func actionChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.identifier?.rawValue,
+              let slot = MouseGestureMappingSlot(rawValue: raw) else { return }
+        let shortcutName = sender.selectedItem?.representedObject as? String ?? ""
+        mapping.actions[slot] = shortcutName.isEmpty ? .unbound : MouseGestureMappingAction(systemShortcutName: shortcutName)
+        if !shortcutName.isEmpty,
+           slot == .scrollAny || !slot.isDrag,
+           !didManuallyChangeFiringMode {
+            mapping.parameters.actionFiringMode = suggestedFiringMode(for: shortcutName)
+            selectRepresentedObject(mapping.parameters.actionFiringMode ?? .oncePerHold, in: firingModePopUp)
+        }
+    }
+
+    private func suggestedFiringMode(for shortcutName: String) -> MouseGestureActionFiringMode {
+        let stepLike = [
+            "volumeUp", "volumeDown", "brightnessUp", "brightnessDown",
+            "nextTrack", "previousTrack", "nextTab", "previousTab",
+            "moveSpaceLeft", "moveSpaceRight",
+        ]
+        return stepLike.contains(shortcutName) ? .repeatByThreshold : .oncePerHold
+    }
+
+    @objc private func cancel() {
+        didComplete = true
+        popover.performClose(nil)
+        onCancel?()
+    }
+
+    @objc private func save() {
+        sliderChanged(holdSlider)
+        mapping.parameters.mappingID = mapping.mappingID
+        didComplete = true
+        onCommit?(mapping)
         popover.performClose(nil)
     }
 }
