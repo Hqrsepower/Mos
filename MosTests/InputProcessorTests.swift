@@ -748,6 +748,282 @@ final class InputProcessorTests: XCTestCase {
         })
     }
 
+    func testProcess_doubleClickGestureDelaysSingleClickAndFiresDoubleClick() {
+        let trigger = RecordedEvent(type: .mouse, code: 3, modifiers: 0, displayComponents: ["🖱4"], deviceFilter: nil)
+        let single = ButtonBinding(
+            triggerEvent: trigger,
+            systemShortcutName: "mouseRightClick",
+            isEnabled: true,
+            gestureType: .singleClick
+        )
+        let double = ButtonBinding(
+            triggerEvent: trigger,
+            systemShortcutName: "mouseLeftClick",
+            isEnabled: true,
+            gestureType: .doubleClick
+        )
+        Options.shared.buttons.binding = [single, double]
+        ButtonUtils.shared.invalidateCache()
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        let firstDown = InputEvent(type: .mouse, code: 3, modifiers: .init(rawValue: 0), phase: .down, source: .hidPP, device: nil)
+        let firstUp = InputEvent(type: .mouse, code: 3, modifiers: .init(rawValue: 0), phase: .up, source: .hidPP, device: nil)
+        XCTAssertEqual(InputProcessor.shared.process(firstDown), .consumed)
+        XCTAssertEqual(InputProcessor.shared.process(firstUp), .consumed)
+        XCTAssertTrue(observedEvents.isEmpty)
+
+        let secondDown = InputEvent(type: .mouse, code: 3, modifiers: .init(rawValue: 0), phase: .down, source: .hidPP, device: nil)
+        let secondUp = InputEvent(type: .mouse, code: 3, modifiers: .init(rawValue: 0), phase: .up, source: .hidPP, device: nil)
+        XCTAssertEqual(InputProcessor.shared.process(secondDown), .consumed)
+        XCTAssertEqual(InputProcessor.shared.process(secondUp), .consumed)
+
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_singleClickGestureFiresAfterDoubleClickWindowExpires() {
+        let trigger = RecordedEvent(type: .mouse, code: 3, modifiers: 0, displayComponents: ["🖱4"], deviceFilter: nil)
+        let single = ButtonBinding(
+            triggerEvent: trigger,
+            systemShortcutName: "mouseRightClick",
+            isEnabled: true,
+            gestureType: .singleClick
+        )
+        let double = ButtonBinding(
+            triggerEvent: trigger,
+            systemShortcutName: "mouseLeftClick",
+            isEnabled: true,
+            gestureType: .doubleClick
+        )
+        Options.shared.buttons.binding = [single, double]
+        ButtonUtils.shared.invalidateCache()
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(
+            InputProcessor.shared.process(InputEvent(type: .mouse, code: 3, modifiers: .init(rawValue: 0), phase: .down, source: .hidPP, device: nil)),
+            .consumed
+        )
+        XCTAssertEqual(
+            InputProcessor.shared.process(InputEvent(type: .mouse, code: 3, modifiers: .init(rawValue: 0), phase: .up, source: .hidPP, device: nil)),
+            .consumed
+        )
+
+        RunLoop.main.run(until: Date().addingTimeInterval(NSEvent.doubleClickInterval + 0.05))
+
+        XCTAssertEqual(observedEvents, [.rightMouseDown, .rightMouseUp])
+    }
+
+    func testProcess_holdGestureFiresAtThresholdAndReleasesOnMouseUp() {
+        let trigger = RecordedEvent(type: .mouse, code: 3, modifiers: 0, displayComponents: ["🖱4"], deviceFilter: nil)
+        let hold = ButtonBinding(
+            triggerEvent: trigger,
+            systemShortcutName: "mouseLeftClick",
+            isEnabled: true,
+            gestureType: .hold
+        )
+        Options.shared.buttons.binding = [hold]
+        ButtonUtils.shared.invalidateCache()
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(
+            InputProcessor.shared.process(InputEvent(type: .mouse, code: 3, modifiers: .init(rawValue: 0), phase: .down, source: .hidPP, device: nil)),
+            .consumed
+        )
+        RunLoop.main.run(until: Date().addingTimeInterval(MouseGestureThresholds.default.holdThreshold + 0.05))
+        XCTAssertEqual(observedEvents, [.leftMouseDown])
+
+        XCTAssertEqual(
+            InputProcessor.shared.process(InputEvent(type: .mouse, code: 3, modifiers: .init(rawValue: 0), phase: .up, source: .hidPP, device: nil)),
+            .consumed
+        )
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_holdReleaseGestureFiresOnMouseUpAfterThreshold() {
+        let trigger = RecordedEvent(type: .mouse, code: 3, modifiers: 0, displayComponents: ["🖱4"], deviceFilter: nil)
+        let holdRelease = ButtonBinding(
+            triggerEvent: trigger,
+            systemShortcutName: "mouseLeftClick",
+            isEnabled: true,
+            gestureType: .holdRelease
+        )
+        Options.shared.buttons.binding = [holdRelease]
+        ButtonUtils.shared.invalidateCache()
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(
+            InputProcessor.shared.process(InputEvent(type: .mouse, code: 3, modifiers: .init(rawValue: 0), phase: .down, source: .hidPP, device: nil)),
+            .consumed
+        )
+        RunLoop.main.run(until: Date().addingTimeInterval(MouseGestureThresholds.default.holdThreshold + 0.05))
+        XCTAssertTrue(observedEvents.isEmpty)
+
+        XCTAssertEqual(
+            InputProcessor.shared.process(InputEvent(type: .mouse, code: 3, modifiers: .init(rawValue: 0), phase: .up, source: .hidPP, device: nil)),
+            .consumed
+        )
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_holdScrollUpDispatchesMatchedActionAndConsumesVerticalAxis() {
+        configureGestureBinding(gestureType: .holdScrollUp, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 10.0)), .consumed)
+        let scrollEvent = scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 10.40)
+
+        let result = ScrollCore.shared.scrollEventCallBack(
+            CGEventTapProxy(bitPattern: 1)!,
+            .scrollWheel,
+            scrollEvent,
+            nil
+        )
+
+        XCTAssertNil(result)
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_holdScrollRepeatsForQualifyingScrollEvents() {
+        configureGestureBinding(gestureType: .holdScrollUp, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 11.0)), .consumed)
+        _ = ScrollCore.shared.scrollEventCallBack(
+            CGEventTapProxy(bitPattern: 1)!,
+            .scrollWheel,
+            scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 11.40),
+            nil
+        )
+        _ = ScrollCore.shared.scrollEventCallBack(
+            CGEventTapProxy(bitPattern: 1)!,
+            .scrollWheel,
+            scrollWheelEvent(vertical: 2, horizontal: 0, timestamp: 11.45),
+            nil
+        )
+
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_holdScrollPassthroughWhenNoHoldScrollBindingExists() {
+        configureGestureBinding(gestureType: .hold, action: "mouseLeftClick")
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 12.0)), .consumed)
+        let scrollEvent = scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 12.40)
+
+        let result = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 1,
+            horizontalDelta: 0,
+            timestamp: 12.40,
+            sourceEvent: scrollEvent
+        )
+
+        XCTAssertFalse(result.consumedAny)
+    }
+
+    func testProcess_holdScrollPassthroughForNonMatchingScrollDirection() {
+        configureGestureBinding(gestureType: .holdScrollDown, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 13.0)), .consumed)
+        let scrollEvent = scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 13.40)
+
+        let result = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 1,
+            horizontalDelta: 0,
+            timestamp: 13.40,
+            sourceEvent: scrollEvent
+        )
+
+        XCTAssertFalse(result.consumedAny)
+        XCTAssertTrue(observedEvents.isEmpty)
+    }
+
+    func testProcess_holdScrollHorizontalConsumesOnlyMatchedAxis() {
+        configureGestureBinding(gestureType: .holdScrollLeft, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 14.0)), .consumed)
+        let scrollEvent = scrollWheelEvent(vertical: 3, horizontal: 1, timestamp: 14.40)
+
+        let result = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 3,
+            horizontalDelta: 1,
+            timestamp: 14.40,
+            sourceEvent: scrollEvent
+        )
+
+        XCTAssertFalse(result.consumedVertical)
+        XCTAssertTrue(result.consumedHorizontal)
+        XCTAssertEqual(observedEvents, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testProcess_ordinaryScrollingUnaffectedWithoutHeldButtonGesture() {
+        let scrollEvent = scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 15.0)
+
+        let result = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 1,
+            horizontalDelta: 0,
+            timestamp: 15.0,
+            sourceEvent: scrollEvent
+        )
+
+        XCTAssertFalse(result.consumedAny)
+    }
+
+    func testProcess_holdScrollIgnoresSyntheticCustomScrollEvents() {
+        configureGestureBinding(gestureType: .holdScrollUp, action: "mouseLeftClick")
+
+        var observedEvents: [CGEventType] = []
+        ShortcutExecutor.shared.setTestingMouseEventObserver { event in
+            observedEvents.append(event.type)
+        }
+
+        XCTAssertEqual(InputProcessor.shared.process(mouseButtonEvent(phase: .down, timestamp: 16.0)), .consumed)
+        let scrollEvent = scrollWheelEvent(vertical: 1, horizontal: 0, timestamp: 16.40)
+        scrollEvent.setIntegerValueField(.eventSourceUserData, value: MosEventMarker.syntheticCustom)
+
+        let result = InputProcessor.shared.processScrollGesture(
+            verticalDelta: 1,
+            horizontalDelta: 0,
+            timestamp: 16.40,
+            sourceEvent: scrollEvent
+        )
+
+        XCTAssertFalse(result.consumedAny)
+        XCTAssertTrue(observedEvents.isEmpty)
+    }
+
     func testProcess_statefulMouseShortcut_preservesPhysicalModifierFlagsOnSyntheticMouseEvents() {
         let trigger = RecordedEvent(type: .mouse, code: 3, modifiers: UInt(CGEventFlags.maskShift.rawValue), displayComponents: ["⇧", "🖱4"], deviceFilter: nil)
         let binding = ButtonBinding(triggerEvent: trigger, systemShortcutName: "mouseLeftClick", isEnabled: true)
@@ -1094,6 +1370,65 @@ final class InputProcessorTests: XCTestCase {
         XCTAssertFalse(contains(.otherMouseUp, in: core.primaryObservationEventMask))
         XCTAssertFalse(contains(.keyDown, in: core.primaryObservationEventMask))
         XCTAssertFalse(contains(.keyUp, in: core.primaryObservationEventMask))
+    }
+
+    private func configureGestureBinding(
+        gestureType: MouseGestureType,
+        action: String,
+        code: UInt16 = 3
+    ) {
+        let trigger = RecordedEvent(
+            type: .mouse,
+            code: code,
+            modifiers: 0,
+            displayComponents: ["🖱4"],
+            deviceFilter: nil
+        )
+        Options.shared.buttons.binding = [
+            ButtonBinding(
+                triggerEvent: trigger,
+                systemShortcutName: action,
+                isEnabled: true,
+                gestureType: gestureType
+            )
+        ]
+        ButtonUtils.shared.invalidateCache()
+    }
+
+    private func mouseButtonEvent(
+        phase: InputPhase,
+        timestamp: TimeInterval,
+        code: UInt16 = 3
+    ) -> InputEvent {
+        let type: CGEventType = phase == .down ? .otherMouseDown : .otherMouseUp
+        let event = CGEvent(
+            mouseEventSource: nil,
+            mouseType: type,
+            mouseCursorPosition: CGPoint(x: 40, y: 40),
+            mouseButton: .center
+        )!
+        event.setIntegerValueField(.mouseEventButtonNumber, value: Int64(code))
+        event.timestamp = UInt64(timestamp * 1_000_000_000.0)
+        return InputEvent(fromCGEvent: event)
+    }
+
+    private func scrollWheelEvent(
+        vertical: Int32,
+        horizontal: Int32,
+        timestamp: TimeInterval
+    ) -> CGEvent {
+        let wheelCount: UInt32 = horizontal == 0 ? 1 : 2
+        let event = CGEvent(
+            scrollWheelEvent2Source: nil,
+            units: .line,
+            wheelCount: wheelCount,
+            wheel1: vertical,
+            wheel2: horizontal,
+            wheel3: 0
+        )!
+        event.timestamp = UInt64(timestamp * 1_000_000_000.0)
+        ScrollEvent.isTrackpadCallCount = ScrollEvent.isTrackpadCallSamplingRate - 1
+        return event
     }
 
 }

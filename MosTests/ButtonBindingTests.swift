@@ -360,6 +360,44 @@ final class ButtonBindingTests: XCTestCase {
         XCTAssertEqual(decoded.id, original.id)
         XCTAssertEqual(decoded.systemShortcutName, "custom::56:0")
         XCTAssertNil(decoded.cachedCustomCode)
+        XCTAssertEqual(decoded.effectiveGestureType, .singleClick)
+    }
+
+    func testCodableDecode_legacyBindingDefaultsToSingleClickGesture() {
+        let json = """
+        {
+            "id": "11111111-1111-1111-1111-111111111111",
+            "triggerEvent": {
+                "type": "mouse",
+                "code": 3,
+                "modifiers": 0,
+                "displayComponents": ["Mouse 4"],
+                "deviceFilter": null
+            },
+            "systemShortcutName": "copy",
+            "isEnabled": true,
+            "createdAt": 0
+        }
+        """
+        let decoded = try! JSONDecoder().decode(ButtonBinding.self, from: json.data(using: .utf8)!)
+
+        XCTAssertNil(decoded.gestureType)
+        XCTAssertEqual(decoded.effectiveGestureType, .singleClick)
+    }
+
+    func testCodableRoundtrip_preservesExplicitGestureFields() {
+        let original = ButtonBinding(
+            triggerEvent: RecordedEvent(type: .mouse, code: 3, modifiers: 0, displayComponents: ["🖱4"], deviceFilter: nil),
+            systemShortcutName: "missionControl",
+            gestureType: .doubleClick,
+            gestureParameters: MouseGestureParameters(holdThreshold: 0.45)
+        )
+        let data = try! JSONEncoder().encode(original)
+        let decoded = try! JSONDecoder().decode(ButtonBinding.self, from: data)
+
+        XCTAssertEqual(decoded.gestureType, .doubleClick)
+        XCTAssertEqual(decoded.effectiveGestureType, .doubleClick)
+        XCTAssertEqual(decoded.gestureParameters?.holdThreshold, 0.45)
     }
 
     func testEquatable_ignoresTransientCache() {

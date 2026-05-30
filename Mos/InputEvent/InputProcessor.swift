@@ -28,6 +28,10 @@ class InputProcessor {
     // MARK: - Active Bindings Table
     /// 跟踪当前按下中的 stateful 动作, 用于 Up 事件配对
     private var activeBindings: [TriggerKey: ActiveBindingSession] = [:]
+    private var activeGestureSessions: [TriggerKey: ActiveGestureSession] = [:]
+    private var activeHoldGestureBindings: [MouseGestureTriggerKey: ActiveBindingSession] = [:]
+    private var gestureTimerWorkItems: [MouseGestureTriggerKey: DispatchWorkItem] = [:]
+    private let gestureRecognizer = MouseGestureRecognizer()
 
     private struct TriggerKey: Hashable {
         let type: EventType
@@ -38,6 +42,20 @@ class InputProcessor {
         let action: ResolvedAction
         let mouseSessionID: UUID?
         var mosScrollTapReplay: MosScrollTapReplay?
+    }
+
+    private struct ActiveGestureSession {
+        let recognizerTrigger: MouseGestureTriggerKey
+        let downEvent: InputEvent
+    }
+
+    struct ScrollGestureResult: Equatable {
+        var consumedVertical: Bool
+        var consumedHorizontal: Bool
+
+        var consumedAny: Bool {
+            consumedVertical || consumedHorizontal
+        }
     }
 
     private struct MosScrollTapReplay {
@@ -57,7 +75,21 @@ class InputProcessor {
                 mouseSessionID: session.mouseSessionID
             )
         }
+        for session in activeHoldGestureBindings.values where session.action.executionMode == .stateful {
+            ShortcutExecutor.shared.execute(
+                action: session.action,
+                phase: .up,
+                mouseSessionID: session.mouseSessionID
+            )
+        }
+        for workItem in gestureTimerWorkItems.values {
+            workItem.cancel()
+        }
         activeBindings.removeAll()
+        activeGestureSessions.removeAll()
+        activeHoldGestureBindings.removeAll()
+        gestureTimerWorkItems.removeAll()
+        gestureRecognizer.reset()
         activeModifierFlags = 0
         MouseInteractionSessionController.shared.clearAllSessions()
         MouseInteractionSessionController.shared.refreshMotionTapState()
@@ -90,7 +122,14 @@ class InputProcessor {
     /// - Parameter event: 统一输入事件
     /// - Returns: .consumed 表示事件已处理, .passthrough 表示未匹配
     func process(_ event: InputEvent) -> InputResult {
+        updateGestureRecognizerThresholds()
+        let key = TriggerKey(type: event.type, code: event.code)
+
         if event.phase == .up {
+            if let session = activeGestureSessions.removeValue(forKey: key) {
+                processGestureUp(event, session: session)
+                return .consumed
+            }
             // Up 事件: 按 (type, code) 查表, 忽略 modifiers (用户可能已松开修饰键)
             if releaseActiveBinding(for: event) {
                 return .consumed
@@ -98,8 +137,19 @@ class InputProcessor {
             return .passthrough
         }
 
+        let matchingBindings = ButtonUtils.shared.getMatchingBindings(for: event)
+        let availableGestures = Set(matchingBindings.map(\.effectiveGestureType))
+        if shouldUseGestureRecognizer(for: availableGestures) {
+            processGestureDown(
+                event,
+                matchingBindings: matchingBindings,
+                availableGestures: availableGestures,
+                key: key
+            )
+            return .consumed
+        }
+
         // Down 事件: 完整匹配 (type + code + modifiers + deviceFilter)
-        let key = TriggerKey(type: event.type, code: event.code)
         guard let binding = ButtonUtils.shared.getBestMatchingBinding(for: event) else {
             return .passthrough
         }
@@ -132,6 +182,174 @@ class InputProcessor {
         )
         recomputeActiveModifierFlags()
         return .consumed
+    }
+
+    private func shouldUseGestureRecognizer(for gestures: Set<MouseGestureType>) -> Bool {
+        guard !gestures.isEmpty else { return false }
+        return gestures != [.singleClick]
+    }
+
+    private func processGestureDown(
+        _ event: InputEvent,
+        matchingBindings: [ButtonBinding],
+        availableGestures: Set<MouseGestureType>,
+        key: TriggerKey
+    ) {
+        guard let recognizerTrigger = recognizerTriggerKey(for: event, matchingBindings: matchingBindings) else {
+            return
+        }
+        activeGestureSessions[key] = ActiveGestureSession(
+            recognizerTrigger: recognizerTrigger,
+            downEvent: event
+        )
+        let decisions = gestureRecognizer.handle(.buttonDown(
+            trigger: recognizerTrigger,
+            availableGestures: availableGestures,
+            timestamp: eventTimestamp(event)
+        ))
+        applyGestureDecisions(decisions, trigger: recognizerTrigger, event: event)
+    }
+
+    private func processGestureUp(_ event: InputEvent, session: ActiveGestureSession) {
+        let trigger = session.recognizerTrigger
+        if let holdSession = activeHoldGestureBindings.removeValue(forKey: trigger),
+           holdSession.action.executionMode == .stateful {
+            ShortcutExecutor.shared.execute(
+                action: holdSession.action,
+                phase: .up,
+                mouseSessionID: holdSession.mouseSessionID,
+                inputModifiers: event.modifiers
+            )
+        }
+        let decisions = gestureRecognizer.handle(.buttonUp(
+            trigger: trigger,
+            timestamp: eventTimestamp(event)
+        ))
+        applyGestureDecisions(decisions, trigger: trigger, event: session.downEvent)
+        recomputeActiveModifierFlags()
+    }
+
+    private func applyGestureDecisions(
+        _ decisions: [MouseGestureRecognizerDecision],
+        trigger: MouseGestureTriggerKey,
+        event: InputEvent
+    ) {
+        for decision in decisions {
+            switch decision {
+            case .consume:
+                continue
+            case .cancelTimer:
+                cancelGestureTimer(for: trigger)
+            case .scheduleTimer(let deadline):
+                scheduleGestureTimer(for: trigger, deadline: deadline, event: event)
+            case .fire(let gestureType):
+                executeRecognizedGesture(gestureType, trigger: trigger, event: event)
+            }
+        }
+    }
+
+    private func executeRecognizedGesture(
+        _ gestureType: MouseGestureType,
+        trigger: MouseGestureTriggerKey,
+        event: InputEvent
+    ) {
+        guard let binding = ButtonUtils.shared.getBestMatchingBinding(for: event, gestureType: gestureType),
+              let action = ShortcutExecutor.shared.resolveAction(
+                named: binding.systemShortcutName,
+                binding: binding
+              ) else {
+            return
+        }
+
+        switch gestureType {
+        case .hold:
+            let result = ShortcutExecutor.shared.execute(
+                action: action,
+                phase: .down,
+                inputModifiers: event.modifiers
+            )
+            if action.executionMode == .stateful {
+                activeHoldGestureBindings[trigger] = ActiveBindingSession(
+                    action: action,
+                    mouseSessionID: result.mouseSessionID,
+                    mosScrollTapReplay: nil
+                )
+                recomputeActiveModifierFlags()
+            }
+        case .singleClick, .doubleClick, .holdRelease, .holdScrollUp, .holdScrollDown, .holdScrollLeft, .holdScrollRight:
+            fireDiscreteGestureAction(action, inputModifiers: event.modifiers)
+        }
+    }
+
+    private func fireDiscreteGestureAction(_ action: ResolvedAction, inputModifiers: CGEventFlags) {
+        if action.executionMode == .stateful {
+            let result = ShortcutExecutor.shared.execute(
+                action: action,
+                phase: .down,
+                inputModifiers: inputModifiers
+            )
+            ShortcutExecutor.shared.execute(
+                action: action,
+                phase: .up,
+                mouseSessionID: result.mouseSessionID,
+                inputModifiers: inputModifiers
+            )
+            return
+        }
+        ShortcutExecutor.shared.execute(action: action, phase: .down, inputModifiers: inputModifiers)
+    }
+
+    private func scheduleGestureTimer(
+        for trigger: MouseGestureTriggerKey,
+        deadline: TimeInterval,
+        event: InputEvent
+    ) {
+        cancelGestureTimer(for: trigger)
+        let delay = max(0, deadline - CACurrentMediaTime())
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let decisions = self.gestureRecognizer.handle(.timer(
+                trigger: trigger,
+                timestamp: deadline
+            ))
+            self.applyGestureDecisions(decisions, trigger: trigger, event: event)
+        }
+        gestureTimerWorkItems[trigger] = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    private func cancelGestureTimer(for trigger: MouseGestureTriggerKey) {
+        gestureTimerWorkItems.removeValue(forKey: trigger)?.cancel()
+    }
+
+    private func recognizerTriggerKey(
+        for event: InputEvent,
+        matchingBindings: [ButtonBinding]
+    ) -> MouseGestureTriggerKey? {
+        guard let binding = matchingBindings.max(by: { lhs, rhs in
+            (lhs.triggerEvent.matchPriority(for: event) ?? Int.min) <
+                (rhs.triggerEvent.matchPriority(for: event) ?? Int.min)
+        }) else {
+            return nil
+        }
+        return MouseGestureTriggerKey(
+            type: binding.triggerEvent.type,
+            code: binding.triggerEvent.code,
+            modifiers: binding.triggerEvent.modifiers
+        )
+    }
+
+    private func eventTimestamp(_ event: InputEvent) -> TimeInterval {
+        if case .cgEvent(let cgEvent) = event.source {
+            return Double(cgEvent.timestamp) / 1_000_000_000.0
+        }
+        return CACurrentMediaTime()
+    }
+
+    private func updateGestureRecognizerThresholds() {
+        var thresholds = MouseGestureThresholds.default
+        thresholds.doubleClickInterval = NSEvent.doubleClickInterval
+        gestureRecognizer.thresholds = thresholds
     }
 
     private func releaseActiveBinding(for event: InputEvent) -> Bool {
@@ -193,6 +411,68 @@ class InputProcessor {
             )
         }
         recomputeActiveModifierFlags()
+    }
+
+    func processScrollGesture(
+        verticalDelta: Double,
+        horizontalDelta: Double,
+        timestamp: TimeInterval,
+        sourceEvent: CGEvent
+    ) -> ScrollGestureResult {
+        guard sourceEvent.getIntegerValueField(.eventSourceUserData) != MosEventMarker.syntheticCustom else {
+            return ScrollGestureResult(consumedVertical: false, consumedHorizontal: false)
+        }
+
+        var result = ScrollGestureResult(consumedVertical: false, consumedHorizontal: false)
+        let sessions = activeGestureSessions.values
+
+        if verticalDelta != 0.0 {
+            let direction: MouseGestureScrollDirection = verticalDelta > 0 ? .up : .down
+            result.consumedVertical = processScrollGesture(
+                direction: direction,
+                delta: verticalDelta,
+                timestamp: timestamp,
+                sessions: sessions
+            )
+        }
+
+        if horizontalDelta != 0.0 {
+            let direction: MouseGestureScrollDirection = horizontalDelta > 0 ? .left : .right
+            result.consumedHorizontal = processScrollGesture(
+                direction: direction,
+                delta: horizontalDelta,
+                timestamp: timestamp,
+                sessions: sessions
+            )
+        }
+
+        return result
+    }
+
+    private func processScrollGesture(
+        direction: MouseGestureScrollDirection,
+        delta: Double,
+        timestamp: TimeInterval,
+        sessions: Dictionary<TriggerKey, ActiveGestureSession>.Values
+    ) -> Bool {
+        for session in sessions {
+            let decisions = gestureRecognizer.handle(.scroll(
+                trigger: session.recognizerTrigger,
+                direction: direction,
+                delta: delta,
+                timestamp: timestamp
+            ))
+            guard decisions.contains(.consume) else {
+                continue
+            }
+            applyGestureDecisions(
+                decisions,
+                trigger: session.recognizerTrigger,
+                event: session.downEvent
+            )
+            return true
+        }
+        return false
     }
 
     private func mosScrollTapReplay(for action: ResolvedAction, event: InputEvent) -> MosScrollTapReplay? {

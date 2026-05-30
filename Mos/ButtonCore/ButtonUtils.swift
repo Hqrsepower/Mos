@@ -44,20 +44,15 @@ class ButtonUtils {
         for event: InputEvent,
         where predicate: ((ButtonBinding) -> Bool)? = nil
     ) -> ButtonBinding? {
-        let candidates = getButtonBindings(for: event.type, code: event.code)
+        let candidates = getMatchingBindings(for: event)
         var bestBinding: ButtonBinding?
         var bestPriority = Int.min
 
         for binding in candidates {
-            guard binding.isEnabled else {
-                continue
-            }
             if let predicate, !predicate(binding) {
                 continue
             }
-            guard let priority = binding.triggerEvent.matchPriority(for: event) else {
-                continue
-            }
+            guard let priority = binding.triggerEvent.matchPriority(for: event) else { continue }
             if priority > bestPriority {
                 bestBinding = binding
                 bestPriority = priority
@@ -65,6 +60,26 @@ class ButtonUtils {
         }
 
         return bestBinding
+    }
+
+    func getMatchingBindings(for event: InputEvent) -> [ButtonBinding] {
+        return getButtonBindings(for: event.type, code: event.code).filter { binding in
+            guard binding.isEnabled else { return false }
+            return binding.triggerEvent.matchPriority(for: event) != nil
+        }
+    }
+
+    func getBestMatchingBinding(
+        for event: InputEvent,
+        gestureType: MouseGestureType
+    ) -> ButtonBinding? {
+        return getBestMatchingBinding(for: event) { binding in
+            binding.effectiveGestureType == gestureType
+        }
+    }
+
+    func availableGestureTypes(for event: InputEvent) -> Set<MouseGestureType> {
+        return Set(getMatchingBindings(for: event).map(\.effectiveGestureType))
     }
 
     /// 标记缓存失效 (绑定变更后调用)

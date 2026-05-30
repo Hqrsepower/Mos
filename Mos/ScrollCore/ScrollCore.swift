@@ -86,6 +86,23 @@ class ScrollCore {
         if ScrollUtils.shared.isRemoteSmoothedEvent(event) {
             return Unmanaged.passUnretained(event)
         }
+        let scrollGestureResult = InputProcessor.shared.processScrollGesture(
+            verticalDelta: scrollEvent.Y.usableValue,
+            horizontalDelta: scrollEvent.X.usableValue,
+            timestamp: Double(event.timestamp) / 1_000_000_000.0,
+            sourceEvent: event
+        )
+        if scrollGestureResult.consumedVertical {
+            ScrollEvent.clearY(scrollEvent)
+        }
+        if scrollGestureResult.consumedHorizontal {
+            ScrollEvent.clearX(scrollEvent)
+        }
+        let hasVerticalDeltaAfterGesture = scrollEvent.Y.valid && scrollEvent.Y.usableValue != 0.0
+        let hasHorizontalDeltaAfterGesture = scrollEvent.X.valid && scrollEvent.X.usableValue != 0.0
+        if scrollGestureResult.consumedAny && !hasVerticalDeltaAfterGesture && !hasHorizontalDeltaAfterGesture {
+            return nil
+        }
         // 当鼠标输入, 根据需要执行翻转方向/平滑滚动
         // 获取事件目标
         let targetRunningApplication = ScrollUtils.shared.getRunningApplication(from: event)
@@ -123,18 +140,18 @@ class ScrollCore {
             enableSmoothVertical = false
             enableSmoothHorizontal = false
         }
-        let willShiftVerticalToHorizontal = ScrollCore.shared.toggleScroll && hasVerticalDelta && !hasHorizontalDelta
+        let willShiftVerticalToHorizontal = ScrollCore.shared.toggleScroll && hasVerticalDeltaAfterGesture && !hasHorizontalDeltaAfterGesture
         let verticalReversePreference = willShiftVerticalToHorizontal ? enableReverseHorizontal : enableReverseVertical
-        if hasVerticalDelta && verticalReversePreference {
+        if hasVerticalDeltaAfterGesture && verticalReversePreference {
             ScrollEvent.reverseY(scrollEvent)
         }
-        if hasHorizontalDelta && enableReverseHorizontal {
+        if hasHorizontalDeltaAfterGesture && enableReverseHorizontal {
             ScrollEvent.reverseX(scrollEvent)
         }
 
         let verticalPreference = willShiftVerticalToHorizontal ? enableSmoothHorizontal : enableSmoothVertical
-        var shouldSmoothVertical = hasVerticalDelta && verticalPreference
-        var shouldSmoothHorizontal = hasHorizontalDelta && enableSmoothHorizontal
+        var shouldSmoothVertical = hasVerticalDeltaAfterGesture && verticalPreference
+        var shouldSmoothHorizontal = hasHorizontalDeltaAfterGesture && enableSmoothHorizontal
 
         if !enableSmooth {
             shouldSmoothVertical = false
@@ -157,8 +174,8 @@ class ScrollCore {
             smoothedX = scrollEvent.X.usableValue
         }
 
-        let needVerticalPassthrough = hasVerticalDelta && !shouldSmoothVertical
-        let needHorizontalPassthrough = hasHorizontalDelta && !shouldSmoothHorizontal
+        let needVerticalPassthrough = hasVerticalDeltaAfterGesture && !shouldSmoothVertical
+        let needHorizontalPassthrough = hasHorizontalDeltaAfterGesture && !shouldSmoothHorizontal
         let needsPassthrough = needVerticalPassthrough || needHorizontalPassthrough
         let shouldSmoothAny = (smoothedY != 0.0) || (smoothedX != 0.0)
 

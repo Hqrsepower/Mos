@@ -272,6 +272,12 @@ struct ButtonBinding: Codable, Equatable {
     /// "打开应用" 动作的结构化载荷; 仅当 systemShortcutName == openTargetSentinel 时非 nil.
     let openTarget: OpenTargetPayload?
 
+    /// Optional advanced gesture trigger. Missing means legacy single-click binding.
+    let gestureType: MouseGestureType?
+
+    /// Optional per-binding thresholds reserved for advanced gesture tuning.
+    let gestureParameters: MouseGestureParameters?
+
     // MARK: - 瞬态缓存字段 (不参与编解码)
 
     /// 缓存的自定义按键码
@@ -287,6 +293,7 @@ struct ButtonBinding: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, triggerEvent, systemShortcutName, isEnabled, createdAt, openTarget
+        case gestureType, gestureParameters
     }
 
     // MARK: - 计算属性
@@ -294,6 +301,10 @@ struct ButtonBinding: Codable, Equatable {
     /// 获取系统快捷键对象
     var systemShortcut: SystemShortcut.Shortcut? {
         return SystemShortcut.getShortcut(named: systemShortcutName)
+    }
+
+    var effectiveGestureType: MouseGestureType {
+        return gestureType ?? .singleClick
     }
 
     /// 是否为自定义绑定
@@ -307,13 +318,17 @@ struct ButtonBinding: Codable, Equatable {
          triggerEvent: RecordedEvent,
          systemShortcutName: String,
          isEnabled: Bool = true,
-         createdAt: Date = Date()) {
+         createdAt: Date = Date(),
+         gestureType: MouseGestureType? = nil,
+         gestureParameters: MouseGestureParameters? = nil) {
         self.id = id
         self.triggerEvent = triggerEvent
         self.systemShortcutName = systemShortcutName
         self.isEnabled = isEnabled
         self.createdAt = createdAt
         self.openTarget = nil
+        self.gestureType = gestureType
+        self.gestureParameters = gestureParameters
     }
 
     /// "打开应用" 动作专用初始化器, 强制保证 sentinel 与 payload 一致.
@@ -321,13 +336,17 @@ struct ButtonBinding: Codable, Equatable {
          triggerEvent: RecordedEvent,
          openTarget: OpenTargetPayload,
          isEnabled: Bool = true,
-         createdAt: Date = Date()) {
+         createdAt: Date = Date(),
+         gestureType: MouseGestureType? = nil,
+         gestureParameters: MouseGestureParameters? = nil) {
         self.id = id
         self.triggerEvent = triggerEvent
         self.systemShortcutName = Self.openTargetSentinel
         self.openTarget = openTarget
         self.isEnabled = isEnabled
         self.createdAt = createdAt
+        self.gestureType = gestureType
+        self.gestureParameters = gestureParameters
     }
 
     func standardMouseAliasBindingIfAvailable() -> ButtonBinding? {
@@ -341,7 +360,9 @@ struct ButtonBinding: Codable, Equatable {
                 triggerEvent: triggerEvent,
                 openTarget: payload,
                 isEnabled: isEnabled,
-                createdAt: createdAt
+                createdAt: createdAt,
+                gestureType: gestureType,
+                gestureParameters: gestureParameters
             )
         }
 
@@ -350,7 +371,9 @@ struct ButtonBinding: Codable, Equatable {
             triggerEvent: triggerEvent,
             systemShortcutName: systemShortcutName,
             isEnabled: isEnabled,
-            createdAt: createdAt
+            createdAt: createdAt,
+            gestureType: gestureType,
+            gestureParameters: gestureParameters
         )
     }
 
@@ -374,6 +397,8 @@ struct ButtonBinding: Codable, Equatable {
         self.createdAt = try c.decode(Date.self, forKey: .createdAt)
         let payload = try c.decodeIfPresent(OpenTargetPayload.self, forKey: .openTarget)
         self.openTarget = payload
+        self.gestureType = try c.decodeIfPresent(MouseGestureType.self, forKey: .gestureType)
+        self.gestureParameters = try c.decodeIfPresent(MouseGestureParameters.self, forKey: .gestureParameters)
 
         // 强制一致性: sentinel 与 payload 同时存在或同时不存在.
         let nameIsSentinel = (name == Self.openTargetSentinel)
@@ -483,7 +508,9 @@ struct ButtonBinding: Codable, Equatable {
                lhs.systemShortcutName == rhs.systemShortcutName &&
                lhs.isEnabled == rhs.isEnabled &&
                lhs.createdAt == rhs.createdAt &&
-               lhs.openTarget == rhs.openTarget
+               lhs.openTarget == rhs.openTarget &&
+               lhs.gestureType == rhs.gestureType &&
+               lhs.gestureParameters == rhs.gestureParameters
     }
 }
 
@@ -529,7 +556,9 @@ private extension ButtonBinding {
                 triggerEvent: triggerEvent,
                 openTarget: payload,
                 isEnabled: donor.isEnabled,
-                createdAt: createdAt
+                createdAt: createdAt,
+                gestureType: gestureType,
+                gestureParameters: gestureParameters
             )
         }
 
@@ -538,7 +567,9 @@ private extension ButtonBinding {
             triggerEvent: triggerEvent,
             systemShortcutName: donor.systemShortcutName,
             isEnabled: donor.isEnabled,
-            createdAt: createdAt
+            createdAt: createdAt,
+            gestureType: gestureType,
+            gestureParameters: gestureParameters
         )
     }
 }
